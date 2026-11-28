@@ -40,8 +40,23 @@ type View =
  * this hour and a box along the bottom. A word finds a food; a sentence,
  * spoken or typed, is read into rows; a photo of a label becomes a food.
  * Every route ends on the meal card, and one button logs what is on it.
+ *
+ * With `shop` it is the shopping card instead (§5.10): the same box and the
+ * same rows, but each row is how much was bought, a photo may be the receipt
+ * or the shopping itself, and the button puts it all in the fridge.
  */
-export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: File }; onClose: () => void }) {
+export function LogSheet({
+  start,
+  shop = false,
+  onClose,
+  onStocked,
+}: {
+  start?: { audio?: Blob; photo?: File };
+  shop?: boolean;
+  onClose: () => void;
+  /** The fridge as it stands once a shopping card has gone in. */
+  onStocked?: (items: FridgeItem[]) => void;
+}) {
   const { day, setDay, toast, date } = useHealthDay();
   const [library, setLibrary] = useState<FoodView[] | null>(null);
   const [recents, setRecents] = useState<RecentFood[]>([]);
@@ -53,7 +68,8 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
   const [unknown, setUnknown] = useState<ReadUnknown[]>([]);
   const [said, setSaid] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
-  const [reading, setReading] = useState<string | null>(null);
+  // What is being waited on, and the sentence it is about when there is one.
+  const [reading, setReading] = useState<{ said: string; doing: string } | null>(null);
   const [logging, setLogging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,6 +79,7 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
       .then((r) => r.json())
       .then((json: LibraryView) => live && setLibrary(json.foods))
       .catch(() => live && setError("Couldn't load your foods."));
+    if (shop) return;
     fetch("/api/recents", { cache: "no-store" })
       .then((r) => r.json())
       .then((json: { guesses?: Guess[]; recents?: RecentFood[] }) => {
@@ -78,9 +95,9 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
     return () => {
       live = false;
     };
-  }, []);
+  }, [shop]);
 
-  const left = useCallback((foodId: number) => fridge.find((i) => i.food.id === foodId)?.left ?? null, [fridge]);
+  const left = useCallback((foodId: number) => (shop ? null : (fridge.find((i) => i.food.id === foodId)?.left ?? null)), [fridge, shop]);
 
   /** A food by id: from the list in hand, or fetched when it was made a moment ago. */
   const foodBy = useCallback(
@@ -96,9 +113,9 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
     [library],
   );
 
-  /** Rows onto the card. The same food again replaces its row rather than doubling it. */
+  /** Rows onto the card. The same food again replaces its row, where it was, rather than doubling it. */
   const put = (next: CardRow[], opening?: number) => {
-    setRows((have) => [...have.filter((r) => !next.some((n) => n.food.id === r.food.id)), ...next]);
+    setRows((have) => [...have.map((r) => next.find((n) => n.food.id === r.food.id) ?? r), ...next.filter((n) => !have.some((r) => r.food.id === n.food.id))]);
     setQuery("");
     setError(null);
     setOpen(opening ?? null);
@@ -108,7 +125,37 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
   /** A food picked by hand starts from what was had last time, or its usual amount. */
   const pick = (food: FoodView) => {
     const last = recents.find((r) => r.foodId === food.id);
-    put([rowOf(food, last?.grams ?? usual(food), last?.partnerGrams ?? 0, !last)], food.id);
+    if (shop) put([rowOf(food, usual(food), 0, true)], food.id);
+    else put([rowOf(food, last?.grams ?? usual(food), last?.partnerGrams ?? 0, !last)], food.id);
+  };
+
+  /** "Make mine 200", "only 4 yogurts": a new amount for a row already on the card. */
+  const change = (c: Extract<MealRead, { kind: "change" }>) => {
+    // The food that was named, else the row that is open, else the only row there is.
+    const row = rows.find((r) => r.food.id === c.foodId) ?? rows.find((r) => r.food.id === open) ?? (rows.length === 1 ? rows[0] : undefined);
+    if (!rows.length) throw new Error("There is nothing on the card to change yet.");
+    if (!row) throw new Error("Which food? Say its name with the amount, or tap its row.");
+    if (c.quantity === null) throw new Error("Didn't catch the new amount.");
+    // A bare number is in whatever the row is counted in: "2" of a row in packs is two packs.
+    // One too big to be a count ("make mine 200") was a weight.
+    const counted = row.unit < row.food.servings.length && (c.quantity < 20 || row.food.countedOnly);
+    const said = c.unit === null ? { grams: counted ? c.quantity * eachOf(row.food, row.unit) : c.quantity, assumed: false } : saidAmount(row.food, c.quantity, c.unit);
+    if (said.assumed) throw new Error(`Couldn't tell how much that is. Tap ${row.food.name} to set it.`);
+    const grams = round(said.grams);
+    const total = row.mine + row.theirs;
+    const next =
+      shop || c.who === "me"
+        ? { ...row, mine: grams }
+        : c.who === "partner"
+          ? { ...row, theirs: grams }
+          : c.who === "both"
+            ? { ...row, mine: round(grams / 2), theirs: round(grams / 2) }
+            : row.theirs > 0 && total > 0
+              ? { ...row, mine: round((grams * row.mine) / total), theirs: round((grams * row.theirs) / total) }
+              : { ...row, mine: grams };
+    setRows((have) => have.map((r) => (r.food.id === row.food.id ? { ...next, assumed: false } : r)));
+    setQuery("");
+    setOpen(null);
   };
 
   const take = async (read: MealRead) => {
@@ -125,10 +172,15 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
       setView({ kind: "answer", said: read.text, food, solo: read.who === "me" });
       return;
     }
+    if (read.kind === "change") return change(read);
     const made: CardRow[] = [];
     for (const r of read.rows) {
       const food = await foodBy(r.foodId);
-      if (food) made.push(rowOf(food, r.grams, r.partnerGrams, r.assumed));
+      if (!food) continue;
+      // Said for one of you about a food already on the card: the other's amount stands.
+      const have = r.only ? rows.find((x) => x.food.id === r.foodId) : undefined;
+      if (have) made.push({ ...have, mine: r.only === "mine" ? round(r.grams) : have.mine, theirs: r.only === "theirs" ? round(r.partnerGrams) : have.theirs, assumed: false });
+      else made.push(rowOf(food, r.grams, r.partnerGrams, r.assumed));
     }
     if (!made.length && !read.unknown.length) throw new Error("Didn't catch a food in that.");
     setSaid(read.text);
@@ -139,12 +191,15 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
   /** A sentence, typed or spoken, read into rows. */
   const read = async (what: string | Blob) => {
     setError(null);
-    setReading(typeof what === "string" ? what : "");
+    setReading(typeof what === "string" ? { said: what, doing: "Reading it…" } : { said: "", doing: "Listening back…" });
+    const card = rows.map((r) => r.food.id);
     try {
-      if (typeof what === "string") await take(await send<MealRead>("/api/quick", JSON.stringify({ text: what })));
+      if (typeof what === "string") await take(await send<MealRead>("/api/quick", JSON.stringify({ text: what, card, shop })));
       else {
         const form = new FormData();
         form.append("audio", what, "clip");
+        form.append("card", JSON.stringify(card));
+        if (shop) form.append("shop", "1");
         await take(await send<MealRead>("/api/voice", form, false));
       }
     } catch (err) {
@@ -157,6 +212,7 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
   /** The photo goes up and becomes a draft, read in the background; ScanStep waits for it. */
   const photograph = async (photo: File) => {
     setError(null);
+    if (shop) return photographShopping(photo);
     setView({ kind: "scan", draftId: null });
     try {
       const url = await uploadFoodImage(await prepare(photo));
@@ -165,6 +221,44 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't send that photo");
       setView({ kind: "main" });
+    }
+  };
+
+  /**
+   * At the fridge a photo may be the receipt or the shopping itself, which
+   * reads into rows, or one new food's label, which becomes a food. It is
+   * sent both ways at once, so neither waits on the other.
+   */
+  const photographShopping = async (photo: File) => {
+    setReading({ said: "", doing: "Reading the photo…" });
+    const discard = (id: number | null) => {
+      if (id !== null) void send("/api/review", JSON.stringify({ action: "discard", id })).catch(() => {});
+    };
+    try {
+      const url = await uploadFoodImage(await prepare(photo));
+      const draft = send<{ id: number }>("/api/foods", JSON.stringify({ images: [url] }))
+        .then((d) => d.id)
+        .catch(() => null);
+      let seen: MealRead | { kind: "label" | "other" };
+      try {
+        seen = await send("/api/shop/photo", JSON.stringify({ image: url, card: rows.map((r) => r.food.id) }));
+      } catch (err) {
+        discard(await draft);
+        throw err;
+      }
+      const id = await draft;
+      if (seen.kind === "meal") {
+        discard(id);
+        await take(seen);
+      } else if (seen.kind === "label" && id !== null) setView({ kind: "scan", draftId: id });
+      else {
+        discard(id);
+        throw new Error("Couldn't see any food in that photo.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't read that photo");
+    } finally {
+      setReading(null);
     }
   };
 
@@ -185,8 +279,8 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
   /** A food for something said that wasn't settled, at the amount that was said. */
   const settle = async (item: ReadUnknown, food: FoodView) => {
     const { grams, assumed } = saidAmount(food, item.quantity, item.unit);
-    const mine = item.who === "partner" ? 0 : item.who === "both" ? grams / 2 : grams;
-    const theirs = item.who === "partner" ? grams : item.who === "both" ? grams / 2 : 0;
+    const mine = shop ? grams : item.who === "partner" ? 0 : item.who === "both" ? grams / 2 : grams;
+    const theirs = shop ? 0 : item.who === "partner" ? grams : item.who === "both" ? grams / 2 : 0;
     setUnknown((u) => u.filter((x) => x !== item));
     put([rowOf(food, mine, theirs, assumed)]);
   };
@@ -216,6 +310,14 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
     setError(null);
     setLogging(true);
     try {
+      if (shop) {
+        const bought = rows.filter((r) => r.mine > 0);
+        const fridge = await send<FridgeView>("/api/fridge", JSON.stringify({ items: bought.map((r) => ({ foodId: r.food.id, grams: r.mine })) }));
+        onStocked?.(fridge.items);
+        onClose();
+        toast({ text: `${bought.length === 1 ? `${bought[0].food.name} is` : `${bought.length} foods are`} in the fridge.` });
+        return;
+      }
       const out = await send<{ ids: number[]; kcal: number; day: HealthDayView }>(
         "/api/entries",
         JSON.stringify({
@@ -249,6 +351,7 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
   const carded = rows.length > 0 || unknown.length > 0;
   const loggable = rows.some((r) => r.mine > 0 || r.theirs > 0) && !unknown.length;
   const shared = rows.some((r) => r.theirs > 0);
+  const going = rows.filter((r) => r.mine > 0).length;
 
   return (
     <Sheet onClose={onClose} tall>
@@ -272,8 +375,8 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
           />
         ) : reading !== null ? (
           <div className="py-2">
-            {reading ? <p className="text-[0.95rem] leading-snug text-ink-dim">&ldquo;{reading}&rdquo;</p> : null}
-            <p className="pt-2 text-[1.05rem]">{reading ? "Reading it…" : "Listening back…"}</p>
+            {reading.said ? <p className="text-[0.95rem] leading-snug text-ink-dim">&ldquo;{reading.said}&rdquo;</p> : null}
+            <p className="pt-2 text-[1.05rem]">{reading.doing}</p>
           </div>
         ) : view.kind === "answer" ? (
           <HowMuch
@@ -316,10 +419,16 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
             left={left}
             open={open}
             onOpen={setOpen}
+            shop={shop}
           />
         ) : (
           <div className="flex min-h-full flex-col justify-end gap-2.5">
-            {guesses === null || library === null ? (
+            {shop ? (
+              <p className="text-[0.95rem] leading-relaxed text-ink-dim">
+                Say or type what you bought: &ldquo;two packs of chicken thigh, six yogurts and five bananas&rdquo;. Or photograph the receipt, the shopping, or
+                the label of something new.
+              </p>
+            ) : guesses === null || library === null ? (
               <p className="text-[0.95rem] text-ink-dim">…</p>
             ) : guesses.length ? (
               <>
@@ -367,18 +476,22 @@ export function LogSheet({ start, onClose }: { start?: { audio?: Blob; photo?: F
       {view.kind === "main" && reading === null ? (
         <div className="flex shrink-0 flex-col gap-2.5">
           <ComposerBar
-            placeholder={carded ? "Add something else" : date === null ? "What did you eat?" : `What did you eat on ${formatDay(day.date)}?`}
+            placeholder={carded ? "Add or change something" : shop ? "What did you buy?" : date === null ? "What did you eat?" : `What did you eat on ${formatDay(day.date)}?`}
             value={query}
             onChange={setQuery}
             onSubmit={() => void read(query.trim())}
             onAudio={(audio) => void read(audio)}
             onPhoto={(photo) => void photograph(photo)}
             autoFocus={!start}
-            voice={date === null}
+            voice={shop || date === null}
+            photoLabel={shop ? "Photograph the shopping" : undefined}
           />
+          {carded && !typing && unknown.length ? (
+            <p className="text-center text-[0.85rem] text-ink-dim">Settle the {unknown.length === 1 ? "one" : "ones"} still asked about first, or leave {unknown.length === 1 ? "it" : "them"} out.</p>
+          ) : null}
           {carded && !typing ? (
             <button onClick={log} disabled={!loggable || logging} className="h-14 rounded-2xl bg-ink text-[1.15rem] font-bold text-ground disabled:opacity-50">
-              {logging ? "…" : shared ? "Log for both of you" : "Log"}
+              {logging ? "…" : shop ? `Put ${going} in the fridge` : shared ? "Log for both of you" : "Log"}
             </button>
           ) : null}
         </div>

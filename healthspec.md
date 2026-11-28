@@ -114,8 +114,8 @@ Previews per branch go away. Local `dev` plus a tunnel (needed for the mic anywa
 
 - **There is no tab bar.** The app is one screen, Home (§8), and everything else is reached from it.
 - **The macro display** sits directly below the header on every screen (§8).
-- **Add food** and **Start workout** are the two buttons on Home. The fridge, the chat and the scanner open from Add food. Workout mode takes over the screen while a session is open.
-- **The header** carries the date (with a way back to past days), the fridge, and a small settings link: the Claude and ChatGPT connector, notifications, sign out.
+- *(Revised 2026-11-28.)* Home's bottom edge holds the box food goes in through, and above it **Fridge** and **Body**. The workout is reached from Home's *Next* card (§8). Workout mode takes over the screen while a session is open.
+- **The header** on Home carries the date (a calendar behind it), **Week**, and settings: the Claude and ChatGPT connector, notifications, sign out. A past day adds the steps either side and *Today*. Off Home it is the way back, with the fridge beside settings.
 - The catalogue and the review queue are not destinations. The catalogue is what search looks through; review is a step inside scanning (§5.3).
 - Opening the app lands on Home, ready to log. There is no mode toggle and no `tb_mode` cookie.
 
@@ -298,7 +298,8 @@ No Siri Shortcut.
 - **After this meal.** Under the rows, for each person the meal touches: what the day has left once it is in (calories and protein), a bar with what was already eaten in a darker shade and this meal in a lighter one, and what the meal adds. This is the one thing that stays on screen, and it replaces the room lines and the *Fit this meal* button of §5.13.
 - **One button logs the card**, every row in one transaction with one undo. Nothing is written before it: reading a sentence logs nothing. "Undo that" and "actually that was 2" said into the box still act at once on the last log.
 - **Asking how much.** "How much chicken should we cook tonight?" is answered on a card of its own: the most that fits what each of you has left for this meal (§5.13's arithmetic, done by the server's rules, not the model), capped at what the fridge holds, with one sentence saying what stopped it there and *Use these amounts*, which puts the row on the meal card.
-- **Stocking is not here.** *Add to fridge* is gone from logging; food goes into the fridge through Stock up (§5.10).
+- **Changing a row by saying it.** With rows on the card the box reads "Add or change something". A food named again replaces its row where it stands. A correction ("make my chicken 200", "Bunny had 100 of the chicken", "only half a pack of chips") changes that row, and when it speaks for one of you the other's amount stands. With no food named it applies to the open row, or to the only row; with several rows and none open it asks which. A bare number is in the unit the row is counted in, unless it is too big to be a count (20 or more), when it is grams.
+- **Stocking is not here.** *Add to fridge* is gone from logging; food goes into the fridge from the fridge's own box (§5.10).
 - Saved meals no longer have a list of their own: one shows as a guess when everything in it is something you have around this hour, and saying its name logs it.
 
 *What follows is the sheet as first built, kept for the parts that still hold: reading a label, By the piece, and eating out.*
@@ -379,7 +380,13 @@ A digital copy of the food in the house: the fridge, the freezer and the cupboar
 
 **What it holds.** For each catalogue food we have, the grams left, and the count where the food has a piece serving ("6 eggs · 330g"). A food with nothing left is not in the fridge. It stays in the catalogue.
 
-**Stocking (after shopping).** A separate action from eating. The amount step under Add food ends in two buttons, **Log it** and **Add to fridge**, so anything picked or just photographed can go either way. *Stock up*, opened from the fridge, is the same thing for a whole shop at once.
+**Stocking, revised 2026-11-28: the shopping card.** Stock up is gone. The fridge screen has its own box, "What did you buy?", with a mic and a camera, and it opens the same sheet as logging (§5.6) in its shopping form. Where the older text below disagrees, this wins.
+- **A sentence**, typed or spoken ("two packs of chicken thigh, six yogurts and five bananas"), is read into rows, one per food, each with how much was bought. A word finds a food as it does when logging.
+- **A photo** is sent two ways at once. Claude reads it as a receipt or as the shopping laid out, with the names of the foods we already have beside it, and the things it lists go through the same matching as a sentence. It is also read as a label. If it was a receipt or the shopping, the rows go on the card and the label draft is dropped; if it was one nutrition label, it is a new food, confirmed in place as when logging, and then a row.
+- **The card** is the meal card without people: a row opens to its amount, units and remove; anything not settled is asked about in place (ours, the food table's, or *Look it up*); a correction can be said ("only 4 yogurts"). **Put N in the fridge** stocks every row at once. Nothing is stocked before it.
+- *Given up with Stock up:* photographing several labels in a row without waiting on each, choosing photos from the library, and the list surviving a reload.
+
+*The paragraph and list that follow describe Stock up as first built.* A separate action from eating. The amount step under Add food ends in two buttons, **Log it** and **Add to fridge**, so anything picked or just photographed can go either way. *Stock up*, opened from the fridge, is the same thing for a whole shop at once.
 - Photograph everything, as in §5.3. A food already in the catalogue is recognised and only needs its amount; a new one is read and confirmed first.
 - *As built (2026-11-14):* one screen, one list. Each photo is one packet and joins the list at once, read in the background, so the camera is never waited on. Food bought before is found by typing its name; food with no label is looked up in the food table the same way. Every line shows what was read and takes an amount in the food's own packs or pieces, or in grams. One button, **Put N in the fridge**, confirms each new food as shown and stocks everything that is ready; a line still being read, or with no amount, stays behind. A read that matches a food we have by its exact name is taken as that food; a looser match is offered as a question. The list is kept for the life of the tab, so a reload or a trip to Review comes back to the same shop. Joining a front photo to a back one is gone: one photo of the nutrition table is a packet.
 - The amount is the printed net weight times how many were bought. Meat and fish packs use the weight printed on the pack. Loose food is said or typed by weight or count ("6 eggs", "apples, 700 grams").
@@ -599,7 +606,14 @@ The app suggests the load; the person decides. The rule is double progression, p
 
 ## 8. Screens
 
-Minimal on purpose. One home screen, two buttons, and the numbers always in view.
+Minimal on purpose. One home screen and the numbers always in view.
+
+**Home, revised 2026-11-28 (from the mock-ups of the logging revamp).** Less to read, and one thing put forward at a time. Where the older text in this section disagrees, this wins.
+- **Header:** the date and **Week**. The week row (below) is closed until Week is pressed, and open on any past day.
+- **The number:** calories left, large, over its bar. Under it one line: protein left, and your partner's calories left in their colour, which opens their day. Touching the number opens fat and carbs and how the target is made up; touching it again closes them.
+- **Next:** one card, chosen in this order: the workout you are in (*Back*); the weigh-in, until 11 in the morning if you haven't; your partner's workout to *Join*; the next routine to *Start*; then, once you have trained, a weigh-in still missing, and this week's waist. With nothing left it is a quiet "Trained" line. The words on a workout card lead to Workouts. A past day has no Next.
+- **Eaten today:** a line a meal (Breakfast before 11, Lunch before 3, Snack before 5, Dinner before 10, Late night otherwise; a label from the clock, nothing stored), with what was in it and its calories. A meal opens to its entries, where each is edited or swiped away, and *Save this as a meal* keeps the lot for next time.
+- **Docked:** **Fridge** (how many foods are in) and **Body** (today's weight, or the nudge to weigh in), then the box. Body is a sheet: the weigh-in for the day on show, the trend, the waist, the day's runs and *Add a run*, and the maintenance estimate.
 
 **Layout, settled from mockups on 2026-11-10 ("Home A"):** the top of the screen is for reading and the bottom edge is for acting. The macro display is one large "kcal left" number over a bar, with three smaller bars for protein, fat and carbs, filled in the person's own color. Docked at the bottom: a large **Add food**, a **Hold to talk** mic beside it, and a smaller **Start workout** above them. Corners are rounder and targets larger than the first build (about 10–12px radius, 48–64px tall buttons).
 
@@ -630,7 +644,9 @@ The sheet in §5.6: the fridge list, the mic, scan, chat, and eating out.
 
 ### Fridge
 
-Reached from the header and from Add food. Everything in the house with what's left, searchable, grouped loosely (meat and fish, dairy and eggs, produce, dry goods, snacks). **Stock up** at the top (§5.10). Tapping an item: eat some, set the amount, finished, threw it out, or open the food's catalogue entry to fix its numbers.
+*(Revised 2026-11-28.)* Reached from Home's Fridge button. **Running low** first: anything with two usual helpings or fewer left (two of its first unit, or of its default amount). Then everything else, the six most recently touched and "N more". Amounts are in the food's own unit when they come out even ("16 packs", "2"), grams otherwise, kilograms from 1,000g. Under the list: Cook, **Every food** (the catalogue, at `/foods`), and "N to check" when drafts are waiting. Along the bottom, the box shopping goes in through (§5.10).
+
+*As first described:* Reached from the header and from Add food. Everything in the house with what's left, searchable, grouped loosely (meat and fish, dairy and eggs, produce, dry goods, snacks). **Stock up** at the top (§5.10). Tapping an item: eat some, set the amount, finished, threw it out, or open the food's catalogue entry to fix its numbers.
 
 ### Chat
 

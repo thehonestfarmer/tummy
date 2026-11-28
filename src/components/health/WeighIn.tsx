@@ -8,6 +8,7 @@ import { formatDay } from "@/lib/health/zone";
 import { useHealthDay } from "./HealthDay";
 import { colorOf } from "./MacroBar";
 import { MaintenanceBlock } from "./Maintenance";
+import { AddRunSheet, RunLines } from "./Runs";
 import { Sheet } from "./Sheet";
 
 const kg = (n: number) => n.toFixed(1);
@@ -65,49 +66,31 @@ const valid = (text: string) => {
 };
 
 /**
- * The weigh-in on Home (§6.2, §8). Until the day on show has one it is a
- * card at the top of the list, starting from the last weight so a morning is
- * a tap or two and Log. After that it is one quiet line: the weight, the
- * 7-day average and how that has moved in a week. The line opens the trend.
- * A past day shows the same card for that day, so a missed morning can be
- * filled in. Each of us sees and logs only our own.
- *
- * Once a week a second, smaller card asks for the waist (§6.2): the tape
- * shows fat loss on weeks when new muscle keeps the scale still.
+ * The weigh-in as Home's next thing (§6.2, §8): starting from the last
+ * weight, so a morning is a tap or two and Log. Each of us sees and logs
+ * only our own.
  */
-export function WeighIn() {
+export function WeighCard() {
   const { day, date, setDay, toast } = useHealthDay();
   const w = day.weight;
-  const [trend, setTrend] = useState(false);
+  return <Card key={`${day.date}-${w.last?.kg ?? ""}`} day={day.date} past={date !== null} w={w} onDay={setDay} toast={toast} />;
+}
 
-  return (
-    <>
-      {w.kg === null ? (
-        <Card key={`${day.date}-${w.last?.kg ?? ""}`} day={day.date} past={date !== null} w={w} onTrend={() => setTrend(true)} onDay={setDay} toast={toast} />
-      ) : (
-        <button onClick={() => setTrend(true)} className="flex h-11 w-full items-baseline gap-2 border-b border-hairline text-left">
-          <span className="w-11 shrink-0 text-[0.8rem] text-ink-dim">Weight</span>
-          <span className="text-[1rem] tabular-nums">{kg(w.kg)} kg</span>
-          <span className="min-w-0 flex-1 truncate text-right text-[0.85rem] tabular-nums text-ink-dim">
-            {w.avg !== null ? `7-day ${kg(w.avg)}` : ""}
-            {w.change !== null ? ` · ${moved(w.change)} on last week` : ""}
-          </span>
-        </button>
-      )}
-      {date === null && day.waist.due ? (
-        <WaistCard key={`${day.date}-waist`} day={day.date} last={day.waist.last} onDay={setDay} toast={toast} />
-      ) : day.waist.cm !== null ? (
-        <button onClick={() => setTrend(true)} className="flex h-11 w-full items-baseline gap-2 border-b border-hairline text-left">
-          <span className="w-11 shrink-0 text-[0.8rem] text-ink-dim">Waist</span>
-          <span className="text-[1rem] tabular-nums">{kg(day.waist.cm)} cm</span>
-          <span className="min-w-0 flex-1 truncate text-right text-[0.85rem] tabular-nums text-ink-dim">
-            {day.waist.last ? `${moved(day.waist.cm - day.waist.last.cm)} since ${formatDay(day.waist.last.date)}` : "first one"}
-          </span>
-        </button>
-      ) : null}
-      {trend ? <TrendSheet day={day.date} w={w} onDay={setDay} onClose={() => setTrend(false)} /> : null}
-    </>
-  );
+/**
+ * Once a week the tape (§6.2): it shows fat loss on weeks when new muscle
+ * keeps the scale still.
+ */
+export function WaistDue() {
+  const { day, setDay, toast } = useHealthDay();
+  return <WaistCard key={`${day.date}-waist`} day={day.date} last={day.waist.last} onDay={setDay} toast={toast} />;
+}
+
+/** What the Body button on Home says under its name: this morning's weight, or the nudge to take it. */
+export function bodyLine(day: HealthDayView, past: boolean): string {
+  const w = day.weight;
+  if (w.kg !== null) return `${kg(w.kg)} kg ${past ? "that day" : "today"}`;
+  if (w.avg !== null) return past ? `7-day ${kg(w.avg)} kg` : `Weigh in · 7-day ${kg(w.avg)}`;
+  return past ? "No weigh-in" : "Weigh in";
 }
 
 function WaistCard({
@@ -141,7 +124,7 @@ function WaistCard({
   }
 
   return (
-    <section aria-label="Waist" className="mt-2 rounded-xl border border-hairline px-3.5 py-3">
+    <section aria-label="Waist" className="rounded-2xl border border-hairline-strong bg-ground-raised px-3.5 py-3">
       <h2 className="text-[1rem]">Waist this week</h2>
       <p className="pb-2.5 text-[0.8rem] text-ink-dim">
         {last ? `Last: ${kg(last.cm)} cm on ${formatDay(last.date)}. ` : ""}At the navel, relaxed, before eating.
@@ -209,14 +192,12 @@ function Card({
   day,
   past,
   w,
-  onTrend,
   onDay,
   toast,
 }: {
   day: string;
   past: boolean;
   w: WeightView;
-  onTrend: () => void;
   onDay: (d: HealthDayView) => void;
   toast: ReturnType<typeof useHealthDay>["toast"];
 }) {
@@ -239,15 +220,8 @@ function Card({
   }
 
   return (
-    <section aria-label="Weigh in" className="mt-3 rounded-xl border border-hairline-strong bg-ground-raised px-3.5 py-3">
-      <div className="flex items-baseline justify-between">
-        <h2 className="text-[1rem]">{past ? `Weigh-in for ${formatDay(day)}` : "Weigh in"}</h2>
-        {w.last ? (
-          <button onClick={onTrend} className="text-[0.85rem] text-ink-dim underline decoration-hairline-strong underline-offset-4">
-            Trend
-          </button>
-        ) : null}
-      </div>
+    <section aria-label="Weigh in" className="rounded-2xl border border-hairline-strong bg-ground-raised px-3.5 py-3">
+      <h2 className="text-[1rem]">{past ? `Weigh-in for ${formatDay(day)}` : "Weigh in"}</h2>
       <p className="pb-2.5 text-[0.8rem] text-ink-dim">{w.last ? `Last: ${kg(w.last.kg)} kg on ${formatDay(w.last.date)}` : "First one: type what the scale says."}</p>
       <div className="flex items-center gap-2">
         <Scale text={text} onText={setText} />
@@ -372,14 +346,21 @@ function Chart({ points, today, color, perWeek }: { points: WeightPoint[]; today
   );
 }
 
-/** The trend, and the place to correct or take back the weigh-in for the day on show. */
-function TrendSheet({ day, w, onDay, onClose }: { day: string; w: WeightView; onDay: (d: HealthDayView) => void; onClose: () => void }) {
-  const { day: view } = useHealthDay();
+/**
+ * Body, from Home (§8): the weigh-in for the day on show, to take, correct
+ * or take back; the trend it sits in and the maintenance estimate drawn
+ * from it; the waist; and the day's runs.
+ */
+export function BodySheet({ onClose }: { onClose: () => void }) {
+  const { day: view, date, setDay: onDay } = useHealthDay();
+  const day = view.date;
+  const w = view.weight;
+  const [running, setRunning] = useState(false);
   const [trend, setTrend] = useState<WeightTrend | null>(null);
   const [m, setM] = useState<MaintenanceView | null>(null);
   // Bumped when a waist measurement is removed, to read the lists again.
   const [tick, setTick] = useState(0);
-  const [text, setText] = useState(w.kg === null ? "" : kg(w.kg));
+  const [text, setText] = useState(w.kg !== null ? kg(w.kg) : w.last ? kg(w.last.kg) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const n = valid(text);
@@ -427,21 +408,40 @@ function TrendSheet({ day, w, onDay, onClose }: { day: string; w: WeightView; on
           <p className="text-[0.95rem] leading-relaxed text-ink-dim">The trend line starts once there are two weigh-ins.</p>
         ) : null}
 
-        {w.kg !== null ? (
-          <>
-            <p className="pt-5 pb-1.5 text-[0.8rem] text-ink-faint">{formatDay(day)}</p>
-            <div className="flex items-center gap-2">
-              <Scale text={text} onText={setText} />
-              <button onClick={() => run("POST")} disabled={busy || n === null || n === w.kg} className="h-11 shrink-0 rounded-xl border border-hairline-strong px-4 text-[0.95rem] text-ink disabled:text-ink-faint">
-                Save
-              </button>
-            </div>
-            <button onClick={() => run("DELETE")} disabled={busy} className="mt-1 h-10 text-[0.85rem] text-danger">
-              Remove this weigh-in
+        <p className="pt-5 pb-1.5 text-[0.8rem] text-ink-faint">
+          {w.kg !== null ? formatDay(day) : `${date === null ? "Today" : formatDay(day)}: not weighed in yet`}
+        </p>
+        <div className="flex items-center gap-2">
+          <Scale text={text} onText={setText} />
+          {w.kg !== null ? (
+            <button onClick={() => run("POST")} disabled={busy || n === null || n === w.kg} className="h-11 shrink-0 rounded-xl border border-hairline-strong px-4 text-[0.95rem] text-ink disabled:text-ink-faint">
+              Save
             </button>
-          </>
+          ) : (
+            <button onClick={() => run("POST")} disabled={busy || n === null} className="h-11 shrink-0 rounded-xl bg-ink px-5 text-[1rem] font-bold text-ground disabled:opacity-50">
+              Log
+            </button>
+          )}
+        </div>
+        {w.kg !== null ? (
+          <button onClick={() => run("DELETE")} disabled={busy} className="mt-1 h-10 text-[0.85rem] text-danger">
+            Remove this weigh-in
+          </button>
         ) : null}
         {error ? <p className="pt-2 text-[0.85rem] text-ink-dim">{error}</p> : null}
+
+        {date === null && view.waist.due ? (
+          <div className="pt-4">
+            <WaistDue />
+          </div>
+        ) : null}
+
+        <p className="pt-5 text-[0.8rem] text-ink-faint">Runs</p>
+        <RunLines />
+        <button onClick={() => setRunning(true)} className="h-11 text-[0.9rem] text-ink-dim underline decoration-hairline-strong underline-offset-4">
+          Add a run
+        </button>
+        {running ? <AddRunSheet onClose={() => setRunning(false)} /> : null}
 
         {m ? <MaintenanceBlock m={m} onChange={setM} /> : null}
 

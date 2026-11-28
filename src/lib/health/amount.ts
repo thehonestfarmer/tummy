@@ -35,9 +35,11 @@ export function resolveAmount(
   if ((u === null && quantity !== null) || (u && PIECE_UNITS.has(u))) {
     const pack = serving("pack");
     const piece = serving("piece") ?? (pack && food.default_grams === pack ? pack : null);
-    if (piece) return { grams: q * piece };
-    // "125 of rice": with nothing to count in, a number that size was a weight.
-    if (u === null && quantity !== null && quantity >= 20) return { grams: quantity };
+    // "125 of rice", "100 of the chicken": a bare number that size was a weight, when there is
+    // nothing to count in or counting would come to more than anyone eats or carries home.
+    const weight = u === null && quantity !== null && quantity >= 20;
+    if (piece && !(weight && q * piece > 1500)) return { grams: q * piece };
+    if (weight) return { grams: quantity };
     return { needsGrams: true };
   }
   // A vague amount ("a bowl", "some") uses the food's own default (§5.5).

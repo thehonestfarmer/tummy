@@ -495,8 +495,8 @@ export function Cook() {
       {foods && !foods.size ? (
         <p className="pt-4 text-[0.95rem] leading-relaxed text-ink-dim">
           No foods yet.{" "}
-          <Link href="/add" className="text-ink underline decoration-hairline-strong underline-offset-4">
-            Stock up
+          <Link href="/library" className="text-ink underline decoration-hairline-strong underline-offset-4">
+            Put some shopping in the fridge
           </Link>{" "}
           first, then cook from what you have.
         </p>

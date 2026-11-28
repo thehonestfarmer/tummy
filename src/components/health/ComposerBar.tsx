@@ -20,6 +20,7 @@ export function ComposerBar({
   busy,
   autoFocus,
   voice = true,
+  photoLabel = "Photograph a label",
 }: {
   placeholder: string;
   value?: string;
@@ -33,6 +34,7 @@ export function ComposerBar({
   autoFocus?: boolean;
   /** Off on a past day: a spoken log is about now. */
   voice?: boolean;
+  photoLabel?: string;
 }) {
   const camera = useRef<HTMLInputElement>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -116,7 +118,7 @@ export function ComposerBar({
               </svg>
             </button>
           ) : null}
-          <button type="button" aria-label="Photograph a label" disabled={busy} onClick={() => camera.current?.click()} className={round}>
+          <button type="button" aria-label={photoLabel} disabled={busy} onClick={() => camera.current?.click()} className={round}>
             <svg viewBox="0 0 24 24" className="h-[22px] w-[22px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="M4 8h3l1.5-2h7L17 8h3v11H4z" />
               <circle cx="12" cy="13" r="3.5" />

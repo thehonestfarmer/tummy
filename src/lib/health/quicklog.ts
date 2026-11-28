@@ -380,6 +380,11 @@ export type ReadRow = {
   partnerGrams: number;
   /** The amount is the food's usual one, because the sentence gave none that could be counted. */
   assumed: boolean;
+  /**
+   * Set when the sentence spoke for one of you alone ("Bunny had 100 of the
+   * chicken"): on a card that already has the food, only that side changes.
+   */
+  only?: "mine" | "theirs";
 };
 
 /** Something said that isn't settled: the card asks about it in place. */
@@ -398,62 +403,42 @@ export type ReadUnknown = {
 export type MealRead =
   /** What was said, as rows for the card. Nothing has been logged. */
   | { kind: "meal"; text: string; rows: ReadRow[]; unknown: ReadUnknown[] }
+  /** A correction to a row already on the card ("make mine 200"): the card applies it. */
+  | { kind: "change"; text: string; foodId: number | null; quantity: number | null; unit: string | null; who: Who }
   /** A correction ("undo that"), which has been carried out. */
   | { kind: "done"; text: string; message: string; day: HealthDayView }
   /** "How much chicken should we cook?": the food asked about, for the card to work out. */
   | { kind: "how_much"; text: string; phrase: string; foodId: number | null; who: Who };
 
+/** What the card is, when a sentence is read for one that is already open. */
+export type ReadFor = {
+  /** The foods on the card: a food named again is one of these before it is anything else. */
+  card?: number[];
+  /** The shopping card (§5.10): nobody ate anything, so every amount is simply how much was bought. */
+  shop?: boolean;
+};
+
+/** One thing said or read, before it is matched to a food. */
+export type SaidItem = { phrase: string; quantity: number | null; unit: string | null; who: Who };
+
 /**
- * The meal card's reader (§5.6): the same parse and the same matching as
- * quick log, but nothing is written. The rows go to the card, where a person
- * sees them and presses Log. Whoever the sentence left unnamed is taken to
- * be the speaker; the card shows that and sharing is one tap.
+ * Matches things said (or read off a receipt) to foods, as rows for the
+ * card. Nothing is written. What can't be settled comes back as `unknown`,
+ * with the foods or table rows it might be.
  */
-export async function readMeal(me: User, text: string, ctx: QuickContext): Promise<MealRead> {
-  const sentence = text.trim();
-  if (!sentence) throw new Error("Say what you ate.");
-  if (sentence.length > 500) throw new Error("That's a lot at once. Try one meal at a time.");
-  const now = ctx.now ?? new Date();
-  const partner = await partnerOf(me);
-  const parsed = await parseSentence(sentence, { speaker: me.displayName, partner: partner.displayName });
-
-  if (parsed.intent === "undo" || parsed.intent === "set_amount") {
-    let message: string;
-    if (parsed.intent === "undo") {
-      const removed = await undoLast(me);
-      message = removed.length ? `Removed ${removed.join(", ")}.` : "Nothing recent to remove.";
-    } else {
-      const item = parsed.items[0];
-      const changed = item ? await setLastAmount(me, item.quantity, item.unit) : null;
-      message = changed ? `Changed ${changed.name} to ${Math.round(changed.grams)}g · ${changed.kcal} kcal.` : "Nothing recent to change.";
-    }
-    return { kind: "done", text: sentence, message, day: await getHealthDay(me, dateIn(ctx.tz, now)) };
-  }
-
-  const [library, meals] = await Promise.all([loadLibrary(me.id), listMeals()]);
-  const settle = async (phrase: string) => {
-    let match = deterministicMatch(phrase, library);
-    if ("candidates" in match && match.candidates.length) {
-      // With one food it could be, that is the row: the card shows it before anything is logged.
-      const [only, ...others] = match.candidates;
-      const chosen = others.length ? await tieBreak(phrase, match.candidates) : only;
-      if (chosen) match = { food: chosen, how: "chosen" };
-    }
-    return match;
-  };
-
-  if (parsed.intent === "how_much") {
-    const item = parsed.items[0];
-    const match = item ? await settle(item.phrase) : null;
-    const food = match && "food" in match && match.food.status === "confirmed" ? match.food : null;
-    return { kind: "how_much", text: sentence, phrase: item?.phrase ?? "", foodId: food?.id ?? null, who: item?.who ?? "unstated" };
-  }
-
+async function matchItems(items: SaidItem[], card: ReadFor, library: LibraryFood[]) {
+  const meals = card.shop ? [] : await listMeals();
+  const onCard = library.filter((f) => card.card?.includes(f.id));
+  const settle = (phrase: string) => settlePhrase(phrase, library, onCard);
   const rows = new Map<number, ReadRow>();
   const unknown: ReadUnknown[] = [];
   const put = (foodId: number, grams: number, who: Who, assumed: boolean) => {
-    const row = rows.get(foodId) ?? { foodId, grams: 0, partnerGrams: 0, assumed: false };
-    if (who === "both") {
+    const side = card.shop ? undefined : who === "me" ? "mine" : who === "partner" ? "theirs" : undefined;
+    const had = rows.get(foodId);
+    const row: ReadRow = had ?? { foodId, grams: 0, partnerGrams: 0, assumed: false, only: side };
+    if (had && had.only !== side) delete row.only;
+    if (card.shop) row.grams += grams;
+    else if (who === "both") {
       row.grams += grams / 2;
       row.partnerGrams += grams / 2;
     } else if (who === "partner") row.partnerGrams += grams;
@@ -462,7 +447,7 @@ export async function readMeal(me: User, text: string, ctx: QuickContext): Promi
     rows.set(foodId, row);
   };
 
-  for (const item of parsed.items) {
+  for (const item of items) {
     const meal = meals.find((m) => keysFor(item.phrase).includes(fold(m.name)));
     if (meal) {
       const times = item.quantity ?? 1;
@@ -487,13 +472,96 @@ export async function readMeal(me: User, text: string, ctx: QuickContext): Promi
     const amount = resolveAmount(food, item.quantity, item.unit);
     if ("needsGrams" in amount) {
       // "2 senbei" with no piece weight: the usual amount stands in, marked so the card says to check it.
-      put(food.id, food.default_grams ?? food.servings[0]?.grams ?? 100, item.who, true);
+      put(food.id, food.servings[0]?.grams ?? food.default_grams ?? 100, item.who, true);
     } else {
-      put(food.id, amount.grams, item.who, false);
+      // Nothing said about how much is also the usual amount, and worth the same look.
+      put(food.id, amount.grams, item.who, item.quantity === null && item.unit === null);
     }
   }
+  return { rows: [...rows.values()], unknown };
+}
 
-  return { kind: "meal", text: sentence, rows: [...rows.values()], unknown };
+/** A phrase to a food: a food on the card first, then the whole library, with the model breaking ties. */
+async function settlePhrase(phrase: string, library: LibraryFood[], onCard: LibraryFood[] = []): Promise<Match> {
+  if (onCard.length) {
+    const near = deterministicMatch(phrase, onCard);
+    if ("food" in near) return near;
+    if (near.candidates.length) return { food: near.candidates[0], how: "chosen" };
+  }
+  let match = deterministicMatch(phrase, library);
+  if ("candidates" in match && match.candidates.length) {
+    // With one food it could be, that is the row: the card shows it before anything is logged.
+    const [only, ...others] = match.candidates;
+    const chosen = others.length ? await tieBreak(phrase, match.candidates) : only;
+    if (chosen) match = { food: chosen, how: "chosen" };
+  }
+  return match;
+}
+
+/**
+ * The meal card's reader (§5.6): the same parse and the same matching as
+ * quick log, but nothing is written. The rows go to the card, where a person
+ * sees them and presses Log. Whoever the sentence left unnamed is taken to
+ * be the speaker; the card shows that and sharing is one tap.
+ *
+ * With a card already open (`card.card`), a correction ("make mine 200",
+ * "only 4 yogurts") is about its rows and comes back for the card to apply.
+ * Without one it is about the last thing logged, as it always was.
+ */
+export async function readMeal(me: User, text: string, ctx: QuickContext, card: ReadFor = {}): Promise<MealRead> {
+  const sentence = text.trim();
+  if (!sentence) throw new Error(card.shop ? "Say what you bought." : "Say what you ate.");
+  if (sentence.length > 500) throw new Error("That's a lot at once. Try one meal at a time.");
+  const now = ctx.now ?? new Date();
+  const partner = await partnerOf(me);
+  const parsed = await parseSentence(sentence, { speaker: me.displayName, partner: partner.displayName });
+  const open = Boolean(card.card?.length);
+
+  if (parsed.intent === "set_amount" && open) {
+    const item = parsed.items[0];
+    if (!item) throw new Error("Didn't catch the new amount.");
+    const library = await loadLibrary(me.id);
+    const onCard = library.filter((f) => card.card!.includes(f.id));
+    const match = item.phrase.trim() ? await settlePhrase(item.phrase, onCard, onCard) : null;
+    return {
+      kind: "change",
+      text: sentence,
+      foodId: match && "food" in match ? match.food.id : null,
+      quantity: item.quantity,
+      unit: item.unit,
+      who: item.who,
+    };
+  }
+
+  if (!card.shop && !open && (parsed.intent === "undo" || parsed.intent === "set_amount")) {
+    let message: string;
+    if (parsed.intent === "undo") {
+      const removed = await undoLast(me);
+      message = removed.length ? `Removed ${removed.join(", ")}.` : "Nothing recent to remove.";
+    } else {
+      const item = parsed.items[0];
+      const changed = item ? await setLastAmount(me, item.quantity, item.unit) : null;
+      message = changed ? `Changed ${changed.name} to ${Math.round(changed.grams)}g · ${changed.kcal} kcal.` : "Nothing recent to change.";
+    }
+    return { kind: "done", text: sentence, message, day: await getHealthDay(me, dateIn(ctx.tz, now)) };
+  }
+
+  const library = await loadLibrary(me.id);
+  if (parsed.intent === "how_much" && !card.shop) {
+    const item = parsed.items[0];
+    const match = item ? await settlePhrase(item.phrase, library) : null;
+    const food = match && "food" in match && match.food.status === "confirmed" ? match.food : null;
+    return { kind: "how_much", text: sentence, phrase: item?.phrase ?? "", foodId: food?.id ?? null, who: item?.who ?? "unstated" };
+  }
+
+  const items = parsed.items.filter((i) => i.phrase.trim());
+  return { kind: "meal", text: sentence, ...(await matchItems(items, card, library)) };
+}
+
+/** The same matching for things read off a receipt or a photo of the shopping (§5.10). */
+export async function readShopItems(me: User, items: SaidItem[], card: number[] = []): Promise<Extract<MealRead, { kind: "meal" }>> {
+  const library = await loadLibrary(me.id);
+  return { kind: "meal", ...(await matchItems(items, { shop: true, card }, library)), text: "" };
 }
 
 /* ─── Corrections ────────────────────────────────────────────────────────── */

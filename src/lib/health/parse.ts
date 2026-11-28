@@ -38,7 +38,8 @@ export const ParseSchema = z.strictObject({
   intent: z
     .enum(["log", "set_amount", "undo", "how_much"])
     .describe(
-      "log: something was eaten. set_amount: correcting the last log's amount ('actually that was 2', 'make it 150 grams'). " +
+      "log: something was eaten, or bought ('got 6 yogurts and a pack of chicken'). set_amount: correcting an amount already given " +
+        "('actually that was 2', 'make it 150 grams', 'make mine 200', 'only 4 yogurts', 'the rice was 120'). " +
         "undo: removing the last log ('undo that', 'remove the last one', 'scratch that'). " +
         "how_much: a question about how much of a food to eat or cook, nothing eaten yet ('how much chicken should we cook tonight?', " +
         "'how much rice can I have').",
@@ -46,7 +47,8 @@ export const ParseSchema = z.strictObject({
   items: z
     .array(Item)
     .describe(
-      "For log: one per food and person. For set_amount: exactly one, with the new quantity and unit and an empty phrase. For undo: empty. " +
+      "For log: one per food and person. For set_amount: exactly one, with the new quantity and unit; its phrase is the food " +
+        "if one was named ('only 4 yogurts' → 'yogurt') and empty otherwise; its who is me for 'mine', partner for 'hers' or their name. For undo: empty. " +
         "For how_much: exactly one, the food asked about, with null quantity and unit; who is both for 'we', me for 'I'.",
     ),
 });

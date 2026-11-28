@@ -30,6 +30,7 @@ export function MealCard({
   left,
   open,
   onOpen,
+  shop = false,
 }: {
   /** The sentence the rows came from, when there was one. */
   said: string | null;
@@ -44,6 +45,8 @@ export function MealCard({
   /** The food whose row is open. */
   open: number | null;
   onOpen: (foodId: number | null) => void;
+  /** The shopping card (§5.10): each row is how much was bought, with nobody's day in it. */
+  shop?: boolean;
 }) {
   const { day } = useHealthDay();
   const set = (row: CardRow) => onRows(rows.map((r) => (r.food.id === row.food.id ? { ...row, assumed: false } : r)));
@@ -60,7 +63,7 @@ export function MealCard({
         {rows.map((r) =>
           open === r.food.id ? (
             <li key={r.food.id} className="border-b border-hairline last:border-b-0" style={{ background: "color-mix(in srgb, var(--ground-raised) 80%, var(--hairline-strong))" }}>
-              <RowEditor row={r} left={left(r.food.id)} onRow={set} onRemove={() => onRows(rows.filter((x) => x.food.id !== r.food.id))} onClose={() => onOpen(null)} />
+              <RowEditor row={r} left={left(r.food.id)} shop={shop} onRow={set} onRemove={() => onRows(rows.filter((x) => x.food.id !== r.food.id))} onClose={() => onOpen(null)} />
             </li>
           ) : (
             <li key={r.food.id} className="border-b border-hairline last:border-b-0">
@@ -114,7 +117,7 @@ export function MealCard({
         ))}
       </ul>
 
-      {rows.length ? (
+      {rows.length && !shop ? (
         <div className="flex flex-col gap-4">
           <p className="text-[0.8rem] text-ink-dim">After this meal</p>
           {forMe || !shared ? <After name="You" side={day.me} adds={mine} /> : null}
@@ -169,12 +172,14 @@ function After({ name, side, adds }: { name: string; side: DaySide; adds: Macros
 function RowEditor({
   row,
   left,
+  shop,
   onRow,
   onRemove,
   onClose,
 }: {
   row: CardRow;
   left: number | null;
+  shop: boolean;
   onRow: (row: CardRow) => void;
   onRemove: () => void;
   onClose: () => void;
@@ -240,13 +245,15 @@ function RowEditor({
         <button onClick={onClose} className="min-w-0 flex-1 truncate text-left text-[1.05rem] font-semibold">
           {food.name}
         </button>
-        <button
-          onClick={() => onRow(shared ? { ...row, theirs: 0 } : { ...row, theirs: row.mine || round(each) })}
-          className={`${pill} border-hairline-strong text-ink`}
-        >
-          {shared ? "Only me" : `With ${day.partner.displayName}`}
-        </button>
-        <button aria-label={`Take ${food.name} out of this meal`} onClick={onRemove} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-hairline-strong text-ink">
+        {shop ? null : (
+          <button
+            onClick={() => onRow(shared ? { ...row, theirs: 0 } : { ...row, theirs: row.mine || round(each) })}
+            className={`${pill} border-hairline-strong text-ink`}
+          >
+            {shared ? "Only me" : `With ${day.partner.displayName}`}
+          </button>
+        )}
+        <button aria-label={`Take ${food.name} off the card`} onClick={onRemove} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-hairline-strong text-ink">
           <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
             <path d="M6 6l12 12M18 6L6 18" />
           </svg>
@@ -256,7 +263,7 @@ function RowEditor({
       <div className="flex items-end justify-between gap-3">
         {(
           [
-            ["mine", "You", row.mine, "items-start"],
+            ["mine", shop ? "Bought" : "You", row.mine, "items-start"],
             ["theirs", day.partner.displayName, row.theirs, "items-end"],
           ] as const
         )

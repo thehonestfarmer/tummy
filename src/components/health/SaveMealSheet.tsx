@@ -38,7 +38,7 @@ export function SaveMealSheet({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Couldn't save");
-      toast({ text: `Saved ${name.trim()}. Say “${name.trim()}” or find it under + Food.` });
+      toast({ text: `Saved ${name.trim()}. Say “${name.trim()}” to log it again.` });
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't save");

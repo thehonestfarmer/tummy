@@ -72,10 +72,10 @@ export function ReviewClient({ initial }: { initial: ReviewView }) {
         <h1 className="text-[1.15rem] leading-none">Review</h1>
         <p className="pt-3 text-[1.05rem] leading-relaxed text-ink-dim">
           Nothing waiting.{" "}
-          <Link href="/add" className="text-ink underline decoration-hairline-strong underline-offset-4">
-            Photograph some packets
+          <Link href="/library" className="text-ink underline decoration-hairline-strong underline-offset-4">
+            Photograph a label from the fridge
           </Link>{" "}
-          and they&rsquo;ll be read here.
+          and anything that needs a closer look waits here.
         </p>
         {data.libraryCount ? (
           <p className="pt-2 text-[0.95rem] text-ink-faint">{data.libraryCount} foods in the library.</p>

@@ -164,3 +164,49 @@ export async function readFoodPhotos(model: string, imageUrls: string[]): Promis
   });
   return { reading: output, servedBy, latencyMs };
 }
+
+/* ─── A photo of the shopping ────────────────────────────────────────────── */
+
+const ShoppingSchema = z.object({
+  kind: z
+    .enum(["shopping", "label", "other"])
+    .describe(
+      "shopping: a receipt, or several products laid out, or one product seen from the front. " +
+        "label: a close-up of one product's nutrition panel (栄養成分表示). other: nothing to do with food.",
+    ),
+  items: z
+    .array(
+      z.object({
+        phrase: z
+          .string()
+          .describe(
+            "The food. Exactly a name from the list of foods they already have when it is that food; otherwise a short " +
+              "everyday English or romaji name ('smoked salmon', 'chicken thigh', 'natto').",
+          ),
+        quantity: n().describe("The weight in grams when one is printed (two 306g packs → 612), otherwise how many were bought. Null if neither can be seen."),
+        unit: z.enum(["g", "pack", "piece"]).nullable().describe("g for a weight; pack for packs, bags, cartons and tubs; piece for loose things (bananas, eggs). Null with a null quantity."),
+      }),
+    )
+    .describe("One per food bought, for shopping. Empty otherwise. Leave out anything that isn't food or drink."),
+});
+
+export type ShoppingRead = z.infer<typeof ShoppingSchema>;
+
+const SHOPPING = `You read a photo taken after food shopping in Japan, for a kitchen inventory: a supermarket receipt, or the groceries themselves. List what was bought and how much. Receipts abbreviate in katakana; work out the food. Record only what the photo shows: never invent a weight, and never list the same thing twice.`;
+
+/** A receipt or the groceries on the counter, as things bought. `have` is the names of the foods already in the library. */
+export async function readShoppingPhoto(imageUrl: string, have: string[]): Promise<ShoppingRead> {
+  const source = await imageSource(imageUrl);
+  const { output } = await claudeJson({
+    model: visionModels()[0].startsWith("gemini-") ? "claude-opus-5" : visionModels()[0],
+    system: SHOPPING,
+    content: [
+      { type: "image", source },
+      { type: "text", text: `Foods they already have:\n${have.join("\n")}\n\nRead this photo.` },
+    ],
+    schema: ShoppingSchema,
+    effort: "low",
+    task: "read that photo. Try again, or type what you bought",
+  });
+  return output;
+}

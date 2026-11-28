@@ -3,6 +3,7 @@ import { withUser } from "@/lib/api";
 import { transcribe } from "@/lib/health/groq";
 import { readMeal, vocabularyFor } from "@/lib/health/quicklog";
 import { requestZone } from "@/lib/health/requestZone";
+import { cardFor } from "@/lib/health/readFor";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,6 @@ export async function POST(req: Request) {
     const ext = type.includes("mp4") || type.includes("aac") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
     const text = await transcribe(audio, `clip.${ext}`, await vocabularyFor(user.id));
     if (!text) throw new Error("Didn't catch anything. Try again.");
-    return readMeal(user, text, { tz, source: "voice" });
+    return readMeal(user, text, { tz, source: "voice" }, cardFor(form?.get("card"), form?.get("shop")));
   });
 }

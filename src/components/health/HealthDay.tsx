@@ -16,6 +16,9 @@ type HealthDayContext = {
   date: string | null;
   /** Steps to another day. Today, or anything after it, goes back to following today. */
   setDate: (date: string | null) => void;
+  /** Whether the week strip is open above the numbers on Home (§8). */
+  week: boolean;
+  setWeek: (open: boolean) => void;
 };
 
 const Ctx = createContext<HealthDayContext | null>(null);
@@ -46,6 +49,7 @@ export function phoneToday(): string {
  */
 export function HealthDayProvider({ initial, children }: { initial: HealthDayView; children: React.ReactNode }) {
   const [date, setDateState] = useState<string | null>(null);
+  const [week, setWeek] = useState(false);
   const url = date ? `/api/day?date=${date}` : "/api/day";
   const { data: day, setData, refresh } = usePoll<HealthDayView>(url, 15_000, initial);
   const [current, setCurrent] = useState<Toast | null>(null);
@@ -72,7 +76,7 @@ export function HealthDayProvider({ initial, children }: { initial: HealthDayVie
   useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
 
   return (
-    <Ctx.Provider value={{ day, setDay, refresh, toast, date, setDate }}>
+    <Ctx.Provider value={{ day, setDay, refresh, toast, date, setDate, week, setWeek }}>
       {children}
       {current ? (
         <div
