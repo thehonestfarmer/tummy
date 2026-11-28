@@ -60,13 +60,3 @@ export function MealsChips({ meals, onMeals, label = "Meals still to come today"
 
 /** "870 kcal · P 42": a room, or anything else measured in macros, in a few characters. */
 export const macroText = (m: Macros) => `${Math.round(m.kcal).toLocaleString("en-US")} kcal · P ${fmt(m.protein_g, 0)}`;
-
-export function RoomLine({ name, color, room }: { name: string; color: string; room: Macros }) {
-  return (
-    <p className="flex items-center gap-2 text-[0.9rem]">
-      <span aria-hidden className="h-4 w-1 shrink-0 rounded-full" style={{ background: color }} />
-      <span className="min-w-0 flex-1 truncate">{name} has room for</span>
-      <span className="shrink-0 font-semibold tabular-nums">{macroText(room)}</span>
-    </p>
-  );
-}

@@ -85,6 +85,10 @@ export async function groqJson<S extends z.ZodType>(opts: {
     body: JSON.stringify({
       model: opts.model ?? parseModel(),
       temperature: 0,
+      // The parse model thinks before it answers. Left to itself it sometimes spent the whole
+      // answer thinking and returned nothing; these are sentences, and little thought is plenty.
+      reasoning_effort: "low",
+      max_completion_tokens: 2000,
       messages: [
         { role: "system", content: opts.system },
         { role: "user", content: opts.user },

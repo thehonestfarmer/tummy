@@ -8,6 +8,10 @@ import { parseSentence, type Parsed, type Who } from "./parse";
 import type { Client } from "./client";
 import { getHealthDay, logEntry, logShared, macrosFor, partnerOf, type EntrySource, type HealthDayView } from "./entries";
 import { listMeals } from "./meals";
+import { resolveAmount } from "./amount";
+import { lookupReference } from "./reference";
+
+export { resolveAmount };
 import { dateIn } from "./zone";
 
 /**
@@ -203,44 +207,6 @@ export async function learnAlias(foodId: number, phrase: string) {
 
 /* ─── Amounts ────────────────────────────────────────────────────────────── */
 
-const GRAM_UNITS = new Set(["g", "gram", "grams", "ml"]);
-const PACK_UNITS = new Set(["pack", "bag", "box", "packet", "carton", "bottle", "can", "tub", "袋"]);
-const PIECE_UNITS = new Set(["piece", "pc", "slice", "stick", "ball", "bar", "sheet", "枚", "個", "本"]);
-
-type Amount = { grams: number } | { needsGrams: true };
-
-/** Grams from what was said and the food's own servings. Never a guess beyond the food's default. */
-export function resolveAmount(
-  food: Pick<LibraryFood, "default_grams" | "servings">,
-  quantity: number | null,
-  unit: string | null,
-): Amount {
-  const u = unit?.trim().toLowerCase() ?? null;
-  const serving = (label: string) => food.servings.find((s) => s.label.toLowerCase() === label)?.grams ?? null;
-  const q = quantity ?? 1;
-
-  if (u && GRAM_UNITS.has(u) && quantity) return { grams: quantity };
-  if (u === "kg" && quantity) return { grams: quantity * 1000 };
-  if (u && serving(u)) return { grams: q * serving(u)! };
-  if (u && PACK_UNITS.has(u)) {
-    const pack = serving("pack");
-    return pack ? { grams: q * pack } : { needsGrams: true };
-  }
-  // A bare count or a piece word is a count of pieces. A single-serve pack
-  // (a yogurt cup, one umaibo) counts as a piece: its default amount is the
-  // whole pack, so "an oikos" means one of them.
-  if ((u === null && quantity !== null) || (u && PIECE_UNITS.has(u))) {
-    const pack = serving("pack");
-    const piece = serving("piece") ?? (pack && food.default_grams === pack ? pack : null);
-    if (piece) return { grams: q * piece };
-    // "125 of rice": with nothing to count in, a number that size was a weight.
-    if (u === null && quantity !== null && quantity >= 20) return { grams: quantity };
-    return { needsGrams: true };
-  }
-  // A vague amount ("a bowl", "some") uses the food's own default (§5.5).
-  return { grams: q * (food.default_grams ?? 100) };
-}
-
 /* ─── The pipeline ───────────────────────────────────────────────────────── */
 
 const summarise = (logged: LoggedItem[]) =>
@@ -278,6 +244,18 @@ export async function quickLog(me: User, text: string, ctx: QuickContext): Promi
       logged: [],
       pending: [],
       message: changed ? `Changed ${changed.name} to ${Math.round(changed.grams)}g · ${changed.kcal} kcal.` : "Nothing recent to change.",
+      day: await day(),
+    };
+  }
+
+  // Asked over MCP, where there is no card to answer on: say so and log nothing.
+  if (parsed.intent === "how_much") {
+    return {
+      text: sentence,
+      intent: "how_much",
+      logged: [],
+      pending: [],
+      message: "That asks how much rather than saying what was eaten, so nothing was logged.",
       day: await day(),
     };
   }
@@ -391,6 +369,131 @@ export async function quickLog(me: User, text: string, ctx: QuickContext): Promi
       : "Didn't catch a food in that.";
 
   return { text: sentence, intent: "log", logged, pending, message, day: await day() };
+}
+
+/* ─── Reading a sentence for the meal card ───────────────────────────────── */
+
+/** One food on the meal card: grams for each of you. */
+export type ReadRow = {
+  foodId: number;
+  grams: number;
+  partnerGrams: number;
+  /** The amount is the food's usual one, because the sentence gave none that could be counted. */
+  assumed: boolean;
+};
+
+/** Something said that isn't settled: the card asks about it in place. */
+export type ReadUnknown = {
+  phrase: string;
+  quantity: number | null;
+  unit: string | null;
+  who: Who;
+  reason: "no_match" | "ambiguous" | "draft";
+  /** Foods of ours it could be, best first. */
+  candidates: Candidate[];
+  /** With nothing of ours: rows of the food table it could be, staples first. */
+  table: { id: number; name: string; kcal: number }[];
+};
+
+export type MealRead =
+  /** What was said, as rows for the card. Nothing has been logged. */
+  | { kind: "meal"; text: string; rows: ReadRow[]; unknown: ReadUnknown[] }
+  /** A correction ("undo that"), which has been carried out. */
+  | { kind: "done"; text: string; message: string; day: HealthDayView }
+  /** "How much chicken should we cook?": the food asked about, for the card to work out. */
+  | { kind: "how_much"; text: string; phrase: string; foodId: number | null; who: Who };
+
+/**
+ * The meal card's reader (§5.6): the same parse and the same matching as
+ * quick log, but nothing is written. The rows go to the card, where a person
+ * sees them and presses Log. Whoever the sentence left unnamed is taken to
+ * be the speaker; the card shows that and sharing is one tap.
+ */
+export async function readMeal(me: User, text: string, ctx: QuickContext): Promise<MealRead> {
+  const sentence = text.trim();
+  if (!sentence) throw new Error("Say what you ate.");
+  if (sentence.length > 500) throw new Error("That's a lot at once. Try one meal at a time.");
+  const now = ctx.now ?? new Date();
+  const partner = await partnerOf(me);
+  const parsed = await parseSentence(sentence, { speaker: me.displayName, partner: partner.displayName });
+
+  if (parsed.intent === "undo" || parsed.intent === "set_amount") {
+    let message: string;
+    if (parsed.intent === "undo") {
+      const removed = await undoLast(me);
+      message = removed.length ? `Removed ${removed.join(", ")}.` : "Nothing recent to remove.";
+    } else {
+      const item = parsed.items[0];
+      const changed = item ? await setLastAmount(me, item.quantity, item.unit) : null;
+      message = changed ? `Changed ${changed.name} to ${Math.round(changed.grams)}g · ${changed.kcal} kcal.` : "Nothing recent to change.";
+    }
+    return { kind: "done", text: sentence, message, day: await getHealthDay(me, dateIn(ctx.tz, now)) };
+  }
+
+  const [library, meals] = await Promise.all([loadLibrary(me.id), listMeals()]);
+  const settle = async (phrase: string) => {
+    let match = deterministicMatch(phrase, library);
+    if ("candidates" in match && match.candidates.length) {
+      // With one food it could be, that is the row: the card shows it before anything is logged.
+      const [only, ...others] = match.candidates;
+      const chosen = others.length ? await tieBreak(phrase, match.candidates) : only;
+      if (chosen) match = { food: chosen, how: "chosen" };
+    }
+    return match;
+  };
+
+  if (parsed.intent === "how_much") {
+    const item = parsed.items[0];
+    const match = item ? await settle(item.phrase) : null;
+    const food = match && "food" in match && match.food.status === "confirmed" ? match.food : null;
+    return { kind: "how_much", text: sentence, phrase: item?.phrase ?? "", foodId: food?.id ?? null, who: item?.who ?? "unstated" };
+  }
+
+  const rows = new Map<number, ReadRow>();
+  const unknown: ReadUnknown[] = [];
+  const put = (foodId: number, grams: number, who: Who, assumed: boolean) => {
+    const row = rows.get(foodId) ?? { foodId, grams: 0, partnerGrams: 0, assumed: false };
+    if (who === "both") {
+      row.grams += grams / 2;
+      row.partnerGrams += grams / 2;
+    } else if (who === "partner") row.partnerGrams += grams;
+    else row.grams += grams;
+    row.assumed ||= assumed;
+    rows.set(foodId, row);
+  };
+
+  for (const item of parsed.items) {
+    const meal = meals.find((m) => keysFor(item.phrase).includes(fold(m.name)));
+    if (meal) {
+      const times = item.quantity ?? 1;
+      // A saved meal's amounts are per person, so shared means that much each.
+      const both = meal.shared || item.who === "both";
+      for (const i of meal.items) put(i.foodId, i.grams * times * (both ? 2 : 1), both ? "both" : item.who, false);
+      continue;
+    }
+    const base = { phrase: item.phrase, quantity: item.quantity, unit: item.unit, who: item.who };
+    const match = await settle(item.phrase);
+    if ("candidates" in match) {
+      const candidates = match.candidates.filter((f) => f.status === "confirmed").map(cand);
+      const table = candidates.length ? [] : (await lookupReference(item.phrase)).rows.slice(0, 3).map((r) => ({ id: r.id, name: r.name, kcal: r.kcal }));
+      unknown.push({ ...base, reason: candidates.length ? "ambiguous" : "no_match", candidates, table });
+      continue;
+    }
+    const food = match.food;
+    if (food.status === "draft") {
+      unknown.push({ ...base, reason: "draft", candidates: [cand(food)], table: [] });
+      continue;
+    }
+    const amount = resolveAmount(food, item.quantity, item.unit);
+    if ("needsGrams" in amount) {
+      // "2 senbei" with no piece weight: the usual amount stands in, marked so the card says to check it.
+      put(food.id, food.default_grams ?? food.servings[0]?.grams ?? 100, item.who, true);
+    } else {
+      put(food.id, amount.grams, item.who, false);
+    }
+  }
+
+  return { kind: "meal", text: sentence, rows: [...rows.values()], unknown };
 }
 
 /* ─── Corrections ────────────────────────────────────────────────────────── */

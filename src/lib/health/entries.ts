@@ -379,6 +379,40 @@ export async function logShared(
   return db === sql ? sql.begin(run) : run(db);
 }
 
+/**
+ * A whole meal card at once (§5.6): every row in one transaction, so the
+ * entries share a creation time and one undo, typed or spoken, removes the
+ * lot. `ids` is what the toast's Undo should take out.
+ */
+export async function logMeal(
+  me: User,
+  rows: { foodId: number; grams: number; partnerGrams: number }[],
+  input: Omit<LogInput, "foodId" | "grams" | "sharedMealId">,
+): Promise<{ ids: number[]; kcal: number }> {
+  if (!rows.length) throw new Error("Nothing to log.");
+  if (rows.length > 30) throw new Error("That's a lot at once. Try one meal at a time.");
+  const ids: number[] = [];
+  let kcal = 0;
+  await sql.begin(async (tx) => {
+    for (const r of rows) {
+      const mine = Number(r.grams) || 0;
+      const theirs = Number(r.partnerGrams) || 0;
+      if (!(mine > 0) && !(theirs > 0)) throw new Error("That amount doesn't look right.");
+      if (theirs > 0) {
+        const made = await logShared(me, { ...input, foodId: r.foodId, myGrams: mine, partnerGrams: theirs }, tx);
+        const entry = made.mine ?? made.theirs;
+        if (entry) ids.push(entry.id);
+        kcal += made.mine?.macros.kcal ?? 0;
+      } else {
+        const entry = await logEntry(me, me.id, { ...input, foodId: r.foodId, grams: mine }, tx);
+        ids.push(entry.id);
+        kcal += entry.macros.kcal;
+      }
+    }
+  });
+  return { ids, kcal };
+}
+
 /* ─── Recents (§5.6) ─────────────────────────────────────────────────────── */
 
 export type RecentFood = {

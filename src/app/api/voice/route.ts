@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { withUser } from "@/lib/api";
 import { transcribe } from "@/lib/health/groq";
-import { quickLog, vocabularyFor } from "@/lib/health/quicklog";
+import { readMeal, vocabularyFor } from "@/lib/health/quicklog";
 import { requestZone } from "@/lib/health/requestZone";
 
 export const dynamic = "force-dynamic";
@@ -11,8 +11,8 @@ const MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * The mic (§5.5): a held-down recording, transcribed by Groq Whisper with
- * the library's own names as a hint, then the same quick log as typing.
- * The transcript comes back with the result, so a mishearing is visible.
+ * the library's own names as a hint, then read for the meal card the same
+ * way as typing. The transcript comes back with the rows, so a mishearing is visible.
  */
 export async function POST(req: Request) {
   const form = await req.formData().catch(() => null);
@@ -27,6 +27,6 @@ export async function POST(req: Request) {
     const ext = type.includes("mp4") || type.includes("aac") ? "m4a" : type.includes("ogg") ? "ogg" : "webm";
     const text = await transcribe(audio, `clip.${ext}`, await vocabularyFor(user.id));
     if (!text) throw new Error("Didn't catch anything. Try again.");
-    return quickLog(user, text, { tz, source: "voice" });
+    return readMeal(user, text, { tz, source: "voice" });
   });
 }

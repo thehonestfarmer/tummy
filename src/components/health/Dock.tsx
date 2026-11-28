@@ -7,25 +7,26 @@ import type { WorkoutView } from "@/lib/health/workout";
 import { usePoll } from "@/lib/usePoll";
 import { formatDay } from "@/lib/health/zone";
 import { useHealthDay } from "./HealthDay";
-import { FoodSheet } from "./FoodSheet";
-import { QuickLog } from "./QuickLog";
+import { ComposerBar } from "./ComposerBar";
+import { LogSheet } from "./LogSheet";
 import { Sheet } from "./Sheet";
 import { StartChooser } from "./Workout";
 
 /**
- * Home's actions, docked at the bottom edge where a thumb reaches (§8): a
- * large Add food and the quick-log mic beside it, and a smaller Start workout
- * above them until you've trained today (§7.4). With a session open it is the
+ * Home's actions, docked at the bottom edge where a thumb reaches (§8): the
+ * box food is logged through, with its mic and camera, and a smaller Start
+ * workout above it until you've trained today (§7.4). With a session open it is the
  * way back in; after it, a quiet line saying what you did. Beside it,
  * Workouts leads to the routines and the history.
  *
- * On a past day Add food logs into that day, and the mic steps aside: a
+ * On a past day the box logs into that day, and the mic steps aside: a
  * spoken log is about now.
  */
 export function Dock() {
   const home = usePathname() === "/today";
   const { day, date } = useHealthDay();
-  const [adding, setAdding] = useState(false);
+  // The log sheet, and what it was opened with when the mic or the camera on Home started it.
+  const [adding, setAdding] = useState<{ audio?: Blob; photo?: File } | null>(null);
   const [starting, setStarting] = useState(false);
   const router = useRouter();
   const { data: workout } = usePoll<WorkoutView | null>("/api/workout", 20_000, null);
@@ -66,19 +67,14 @@ export function Dock() {
           </Link>
         </div>
       )}
-      <div className="flex gap-2.5">
-        <button
-          onClick={() => setAdding(true)}
-          className="flex h-16 min-w-0 flex-1 items-center justify-center gap-2.5 rounded-xl bg-ink text-[1.2rem] font-bold text-ground"
-        >
-          <svg viewBox="0 0 24 24" className="h-[22px] w-[22px] shrink-0" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          <span className="truncate">{date === null ? "Add food" : `Add to ${formatDay(day.date)}`}</span>
-        </button>
-        {date === null ? <QuickLog /> : null}
-      </div>
-      {adding ? <FoodSheet onClose={() => setAdding(false)} /> : null}
+      <ComposerBar
+        placeholder={date === null ? "What did you eat?" : `Add to ${formatDay(day.date)}`}
+        onOpen={() => setAdding({})}
+        onAudio={(audio) => setAdding({ audio })}
+        onPhoto={(photo) => setAdding({ photo })}
+        voice={date === null}
+      />
+      {adding ? <LogSheet start={adding.audio || adding.photo ? adding : undefined} onClose={() => setAdding(null)} /> : null}
       {starting && workout ? (
         <Sheet onClose={() => setStarting(false)}>
           <StartChooser view={workout} onStarted={() => router.push("/workout")} />

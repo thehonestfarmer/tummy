@@ -290,6 +290,19 @@ No Siri Shortcut.
 
 ### 5.6 Add food
 
+**Revised 2026-11-28: one box, one card.** The sheet described below had grown into a typical food logger: a fridge list, recents, every food, a search, an amount step with units, room, a fit button and three ways to finish. It is replaced by two things, and where the older text in this section, §5.5, §5.7 and §5.13 disagrees with this, this wins.
+
+- **The box.** "What did you eat?" sits along the bottom of Home with a mic to hold and a camera, and is the only way food goes in. Touching it opens the log sheet, which has the same box at its bottom edge. The sheet opens on up to four guesses under "Likely now": what you have had within two hours of this time of day over the last four weeks, most days first, each with last time's amounts and split. They come from the log by plain rules, with no model, so they are there when the sheet opens.
+- **A word** typed in the box finds foods as it is typed: ours first, then the food table's staples (§5.8). **A sentence**, typed and sent or spoken, is read by the quick-log parser and matcher (§5.5) into rows. **A photo** of a label is read and confirmed in place as before.
+- **The meal card.** Every route ends on it: one row per food, showing your amount and, where your partner had some, theirs. Tapping a row opens it: each person's amount to type, the slider that moves it between you, *Only me* / *With {partner}*, the unit, a way to name a new unit (*By the piece*, below), and a way to take the row out. Something said that could not be settled is asked about on the card: which food it was, from ours or from the food table, or *Look it up*. Whoever a sentence leaves unnamed is taken to be the speaker; nothing is asked, because the card shows it and sharing is one tap.
+- **After this meal.** Under the rows, for each person the meal touches: what the day has left once it is in (calories and protein), a bar with what was already eaten in a darker shade and this meal in a lighter one, and what the meal adds. This is the one thing that stays on screen, and it replaces the room lines and the *Fit this meal* button of §5.13.
+- **One button logs the card**, every row in one transaction with one undo. Nothing is written before it: reading a sentence logs nothing. "Undo that" and "actually that was 2" said into the box still act at once on the last log.
+- **Asking how much.** "How much chicken should we cook tonight?" is answered on a card of its own: the most that fits what each of you has left for this meal (§5.13's arithmetic, done by the server's rules, not the model), capped at what the fridge holds, with one sentence saying what stopped it there and *Use these amounts*, which puts the row on the meal card.
+- **Stocking is not here.** *Add to fridge* is gone from logging; food goes into the fridge through Stock up (§5.10).
+- Saved meals no longer have a list of their own: one shows as a guess when everything in it is something you have around this hour, and saying its name logs it.
+
+*What follows is the sheet as first built, kept for the parts that still hold: reading a label, By the piece, and eating out.*
+
 **Add food** on Home opens one sheet with four ways in. All four end in the same log entries.
 
 1. **From the fridge** (what the sheet opens on). What's in the house, most recently eaten first, each with what's left ("Greek yogurt · 3 left · 300g"). Tap one, set the amount, log. Saved meals sit above the list; search below it looks through the whole catalogue, for food that isn't in the fridge.
@@ -422,7 +435,7 @@ Choosing an amount is easier against what is left of the day (settled 2026-11-16
 
 - **Room.** A person's room for a meal is what is left of their day's target, less anything already chosen for this meal, divided by the meals still to come. The number of meals is guessed from the clock (three before 11:00, two before 16:00, then one) and changed with a tap, which is kept until the guess itself moves on.
 - **Fit.** A food fits up to the first thing it would use up: calories always, and any macro that supplies at least 30% of the food's calories. Chicken stops at protein, rice at carbohydrate. It is never more than the fridge holds, and is rounded down to 10g or half a unit.
-- **On the amount step** the room for each of you is shown, and *Fit this meal* sets each person's amount from their own room, so a shared food is not split evenly.
+- **When logging** the fit is asked for in words ("how much chicken should we cook tonight?") and answered on a card (§5.6, revised 2026-11-28). The amount step, its room lines and its *Fit this meal* button are gone: the button answered "how much could I eat?" when the usual question is what an amount does to the day, which the meal card shows without being asked.
 - **In Cook** the pot is measured against the room for both of us together, each ingredient offers the amount that fits beside the others as they stand, and *Tonight + tomorrow* doubles the room.
 - **Splitting.** A shared amount is moved between us with a slider that keeps the total, in steps of 5g or half a unit; either number can be typed, which changes the total. Changing the total keeps the proportion. The − and + on the total land on round numbers.
 
@@ -604,7 +617,7 @@ Under the header on every screen: kcal, protein, fat and carbs for the current u
 
 ### Home
 
-1. **Add food**, the main button (§5.6).
+1. **The box**, "What did you eat?", with its mic and camera (§5.6, revised 2026-11-28). It replaced the Add food button and the separate quick-log mic.
 2. **Start workout**, or **Join Bear's workout**, until you've trained today (§7.4). Then a quiet "Trained" line in its place.
 3. Today's entries, newest first. Runs of snacks in one hour collapse into one row ("3 snacks · 140 kcal") that expands on tap. Each entry is editable. A shared entry says so; an estimate shows its range.
 4. **Your partner's day**, in their color: their macro display, smaller, and whether they've trained. Tapping it opens their day, read-only.
