@@ -98,17 +98,19 @@ export function NextCard() {
       </>
     );
   }
-  if (unweighed) return <WeighCard />;
-  if (day.waist.due) return <WaistDue />;
-  if (!workout?.trained) return null;
+  // Once you've trained, the way back to that workout stays on Home, under whatever else is still due.
+  const trained = workout?.trained ? (
+    <Link href="/workouts" className="flex min-h-[3.25rem] items-center gap-3 rounded-[14px] border border-hairline px-3.5 py-2">
+      <span className="min-w-0 flex-1 truncate text-[0.95rem] text-ink-dim">Trained{session?.planName ? ` · ${session.planName}` : ""}</span>
+      <span className="shrink-0 text-[0.9rem] text-ink">Look back or add a note</span>
+    </Link>
+  ) : null;
+  const due = unweighed ? <WeighCard /> : day.waist.due ? <WaistDue /> : null;
+  if (!due) return trained;
   return (
-    <p className="flex h-11 items-center gap-2 text-[0.9rem] text-ink-dim">
-      <Link href="/workout" className="min-w-0 flex-1 truncate">
-        Trained{session?.planName ? ` · ${session.planName}` : ""}
-      </Link>
-      <Link href="/workouts" className="shrink-0 underline decoration-hairline-strong underline-offset-4">
-        Workouts
-      </Link>
-    </p>
+    <div className="flex flex-col gap-2.5">
+      {due}
+      {trained}
+    </div>
   );
 }

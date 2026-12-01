@@ -600,6 +600,19 @@ export async function finishWorkout(me: User, raw: unknown): Promise<void> {
   });
 }
 
+/**
+ * Your rating and note on a session you were in, written or rewritten at any
+ * time afterwards (§7.4): what you think of a workout often comes later.
+ */
+export async function noteSession(me: User, sessionId: number, raw: unknown): Promise<void> {
+  const parsed = z.object({ rating: z.number().int().min(0).max(10).nullable(), note: z.string().trim().max(1000).nullable() }).safeParse(raw);
+  if (!parsed.success) throw new Error("A rating is a number from 0 to 10, and a note is up to 1,000 characters.");
+  const rows = await sql`
+    update session_people set rating = ${parsed.data.rating}, note = ${parsed.data.note || null}
+    where session_id = ${sessionId} and user_id = ${me.id} returning session_id`;
+  if (!rows.length) throw new Error("That workout isn't in the history any more.");
+}
+
 const NewExercise = z.object({
   name: z.string().trim().min(1).max(120),
   kind: z.enum(EXERCISE_KINDS).default("load_reps"),

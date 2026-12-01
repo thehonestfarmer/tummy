@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type { HealthDayView } from "@/lib/health/entries";
 import type { MaintenanceView } from "@/lib/health/maintenance";
 import type { WeightPoint, WeightTrend, WeightView } from "@/lib/health/weight";
@@ -441,6 +442,10 @@ export function BodySheet({ onClose }: { onClose: () => void }) {
         <button onClick={() => setRunning(true)} className="h-11 text-[0.9rem] text-ink-dim underline decoration-hairline-strong underline-offset-4">
           Add a run
         </button>
+        <p className="pt-3 text-[0.8rem] text-ink-faint">Lifting</p>
+        <Link href="/workouts" className="flex h-11 items-center text-[0.9rem] text-ink-dim underline decoration-hairline-strong underline-offset-4">
+          Routines and past workouts
+        </Link>
         {running ? <AddRunSheet onClose={() => setRunning(false)} /> : null}
 
         {m ? <MaintenanceBlock m={m} onChange={setM} /> : null}

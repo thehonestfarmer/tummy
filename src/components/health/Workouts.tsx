@@ -8,6 +8,7 @@ import type { PastSession, RoutineCard, RoutineLine, SetView, WorkoutsView } fro
 import { usePoll } from "@/lib/usePoll";
 import { formatDay } from "@/lib/health/zone";
 import { fmt } from "./fields";
+import { Sheet } from "./Sheet";
 import { SetSheet, WhoSwitch, loadText, send, setText, useWho } from "./Workout";
 
 /** "3 × 8–12", "3 sets", or nothing when the plan only says it in words. */
@@ -81,7 +82,74 @@ function Routine({ r, open, onToggle, start }: { r: RoutineCard; open: boolean; 
   );
 }
 
-function Past({ s, open, onToggle, onEdit }: { s: PastSession; open: boolean; onToggle: () => void; onEdit: (set: SetView, ex: ExerciseView) => void }) {
+/** The rating and note on a past session, written or rewritten afterwards. */
+function NoteSheet({ s, url, onDone, onClose }: { s: PastSession; url: string; onDone: () => void; onClose: () => void }) {
+  const [note, setNote] = useState(s.note ?? "");
+  const [rating, setRating] = useState<number | null>(s.rating);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      await send(url, "POST", { action: "note", sessionId: s.id, rating, note: note.trim() || null });
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't work");
+      setBusy(false);
+    }
+  }
+  return (
+    <Sheet onClose={onClose}>
+      <p className="text-[1.1rem]">
+        {s.planName ?? "No plan"} · {formatDay(s.date)}
+      </p>
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        rows={5}
+        maxLength={1000}
+        placeholder="How it went, what to change next time"
+        className="mt-3 w-full rounded-xl border border-hairline bg-transparent p-3 text-[1rem] leading-relaxed text-ink placeholder:text-ink-faint"
+      />
+      <p className="pt-3 pb-1.5 text-[0.8rem] text-ink-faint">How it felt, out of 10</p>
+      <div className="grid grid-cols-11 gap-1">
+        {Array.from({ length: 11 }, (_, n) => (
+          <button
+            key={n}
+            aria-pressed={rating === n}
+            onClick={() => setRating(rating === n ? null : n)}
+            className="h-10 rounded-lg border text-[0.9rem] tabular-nums"
+            style={{ borderColor: rating === n ? "var(--ink-dim)" : "var(--hairline)", background: rating === n ? "var(--ground-raised)" : "transparent" }}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+      {error ? <p className="pt-2 text-[0.85rem] text-ink-dim">{error}</p> : null}
+      <button onClick={save} disabled={busy} className="mt-4 h-12 w-full rounded-xl bg-ink text-[1rem] font-bold text-ground disabled:opacity-50">
+        {busy ? "…" : "Save"}
+      </button>
+    </Sheet>
+  );
+}
+
+function Past({
+  s,
+  open,
+  onToggle,
+  onEdit,
+  onAdd,
+  onNote,
+}: {
+  s: PastSession;
+  open: boolean;
+  onToggle: () => void;
+  onEdit: (set: SetView, ex: ExerciseView) => void;
+  /** Another set of this exercise, missed at the time: starts as a copy of its last one, then opens to be corrected. */
+  onAdd: (after: SetView, ex: ExerciseView) => void;
+  onNote: () => void;
+}) {
   const sets = s.exercises.reduce((n, e) => n + e.sets.filter((x) => !x.warmup).length, 0);
   return (
     <li className="border-b border-hairline">
@@ -111,10 +179,20 @@ function Past({ s, open, onToggle, onEdit }: { s: PastSession; open: boolean; on
                     {x.rir !== null ? <span className="text-ink-faint"> · {fmt(x.rir)} left</span> : null}
                   </button>
                 ))}
+                {s.open ? null : (
+                  <button onClick={() => onAdd(sets[sets.length - 1], exercise)} aria-label={`Add a set of ${exercise.name}`} className="h-9 rounded-full border border-dashed border-hairline-strong px-3 text-[0.9rem] text-ink-dim">
+                    +
+                  </button>
+                )}
               </div>
             </div>
           ))}
-          <p className="text-[0.8rem] text-ink-faint">Tap a set to correct it.</p>
+          <p className="text-[0.8rem] text-ink-faint">Tap a set to correct or remove it, + to add one you missed.</p>
+          {s.open ? null : (
+            <button onClick={onNote} className="mt-1 h-11 text-[0.9rem] text-ink-dim underline decoration-hairline-strong underline-offset-4">
+              {s.note || s.rating !== null ? "Change the note or rating" : "Add a note or rating"}
+            </button>
+          )}
         </div>
       ) : null}
     </li>
@@ -137,6 +215,7 @@ export function Workouts({ initial }: { initial: WorkoutsView }) {
   const [openRoutine, setOpenRoutine] = useState<number | null>(routines.find((r) => r.next)?.id ?? null);
   const [openPast, setOpenPast] = useState<number | null>(null);
   const [editing, setEditing] = useState<{ set: SetView; ex: ExerciseView } | null>(null);
+  const [noting, setNoting] = useState<PastSession | null>(null);
   const [busy, setBusy] = useState<number | "none" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -152,6 +231,26 @@ export function Workouts({ initial }: { initial: WorkoutsView }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "That didn't work");
       setBusy(null);
+    }
+  }
+  /** Adds a copy of an exercise's last set to a finished session, then opens it so its numbers can be put right. */
+  async function addSet(sessionId: number, after: SetView, ex: ExerciseView) {
+    setError(null);
+    try {
+      const { id } = (await send(`/api/workout/sets${query}`, "POST", {
+        sessionId,
+        exerciseId: ex.id,
+        warmup: false,
+        loadKg: after.loadKg,
+        reps: after.reps,
+        seconds: after.seconds,
+        meters: after.meters,
+        rounds: after.rounds,
+      })) as { id: number };
+      await refresh();
+      setEditing({ set: { ...after, id, warmup: false, rir: null, rating: null }, ex });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That didn't work");
     }
   }
   const verb = workout.joinable ? "Join with" : "Start";
@@ -212,10 +311,11 @@ export function Workouts({ initial }: { initial: WorkoutsView }) {
       {error ? <p className="pt-2 text-center text-[0.9rem] text-ink-dim">{error}</p> : null}
 
       <h2 className="pt-7 pb-1 text-[0.8rem] text-ink-faint">History</h2>
+      {error && openPast !== null ? <p className="pb-1 text-[0.9rem] text-ink-dim">{error}</p> : null}
       {history.length ? (
         <ul>
           {history.map((s) => (
-            <Past key={s.id} s={s} open={openPast === s.id} onToggle={() => setOpenPast(openPast === s.id ? null : s.id)} onEdit={(set, ex) => setEditing({ set, ex })} />
+            <Past key={s.id} s={s} open={openPast === s.id} onToggle={() => setOpenPast(openPast === s.id ? null : s.id)} onEdit={(set, ex) => setEditing({ set, ex })} onAdd={(after, ex) => void addSet(s.id, after, ex)} onNote={() => setNoting(s)} />
           ))}
         </ul>
       ) : (
@@ -226,6 +326,18 @@ export function Workouts({ initial }: { initial: WorkoutsView }) {
         Home
       </Link>
 
+      {noting ? (
+        <NoteSheet
+          key={noting.id}
+          s={noting}
+          url={`/api/workout${query}`}
+          onClose={() => setNoting(null)}
+          onDone={() => {
+            setNoting(null);
+            void refresh();
+          }}
+        />
+      ) : null}
       {editing ? (
         <SetSheet
           key={editing.set.id}
