@@ -24,7 +24,7 @@ export type ExerciseView = {
   aliases: string[];
   kind: (typeof EXERCISE_KINDS)[number];
   equipment: Equipment;
-  /** Dumbbell and kettlebell loads are counted per hand (§7.3). */
+  /** Dumbbell and kettlebell loads are counted per hand (§7.3), unless the exercise says otherwise: a goblet squat uses one bell. */
   perHand: boolean;
 };
 
@@ -47,30 +47,33 @@ export type PlanView = {
   date: string | null;
   /** The routine a dated plan stands in for, by name. */
   standsInFor: string | null;
+  /** False for a routine kept outside the rotation: it can be started, but is never what comes next. */
+  inRotation: boolean;
   blocks: { label: string | null; kind: (typeof BLOCK_KINDS)[number]; exercises: PlanExerciseView[] }[];
 };
 
 export type RoutinesView = {
-  /** In rotation order. */
+  /** Every routine in rotation order, those kept outside the rotation last. */
   routines: PlanView[];
   /** The dated plan for the day asked about, if there is one. It wins over the rotation. */
   dated: PlanView | null;
-  /** The routine the rotation says comes next, by name. */
+  /** The routine the rotation says comes next, by name. Never one kept outside the rotation. */
   next: string | null;
 };
 
 /** The smallest jump the gym can load (§7.5): 1.25 kg on a belt, 2.5 kg on a bar or per hand. */
 const defaultStep = (equipment: Equipment) => (equipment === "bodyweight" ? 1.25 : 2.5);
 
-const perHand = (equipment: Equipment) => equipment === "dumbbell" || equipment === "kettlebell";
+/** How a load is counted: the exercise's own answer when it has one, else its equipment's. */
+export const countsPerHand = (equipment: Equipment, own: boolean | null) => own ?? (equipment === "dumbbell" || equipment === "kettlebell");
 
-type ExerciseRow = { id: number; name: string; aliases: string[]; kind: ExerciseView["kind"]; equipment: Equipment };
+type ExerciseRow = { id: number; name: string; aliases: string[]; kind: ExerciseView["kind"]; equipment: Equipment; per_hand: boolean | null };
 
-const toExercise = (r: ExerciseRow): ExerciseView => ({ ...r, perHand: perHand(r.equipment) });
+const toExercise = ({ per_hand, ...r }: ExerciseRow): ExerciseView => ({ ...r, perHand: countsPerHand(r.equipment, per_hand) });
 
 /** Every exercise, or those whose name or an alias contains the query. */
 export async function listExercises(query?: string): Promise<ExerciseView[]> {
-  const rows = await sql<ExerciseRow[]>`select id, name, aliases, kind, equipment from exercises order by lower(name)`;
+  const rows = await sql<ExerciseRow[]>`select id, name, aliases, kind, equipment, per_hand from exercises order by lower(name)`;
   const q = fold(query);
   return rows.filter((r) => !q || [r.name, ...r.aliases].some((s) => fold(s).includes(q))).map(toExercise);
 }
@@ -94,6 +97,70 @@ function similar(name: string, all: ExerciseRow[]) {
 }
 
 const text = (max: number) => z.string().trim().min(1).max(max);
+
+export const ExercisePatch = z.object({
+  equipment: z.enum(EQUIPMENT).optional(),
+  kind: z.enum(EXERCISE_KINDS).optional(),
+  /** Null hands the question back to the equipment. */
+  perHand: z.boolean().nullable().optional(),
+  /** The whole list of other names, replacing what was there. */
+  aliases: z.array(text(120)).max(20).optional(),
+});
+
+export type ExerciseChange = {
+  exercise: ExerciseView;
+  /** Sets of either person already logged for it. */
+  pastSets: number;
+  /** Whether the kind changed while there are old sets, which keep the kind they were logged with. */
+  kindChanged: boolean;
+};
+
+/**
+ * Corrects an exercise: its equipment, the kind of set it takes, whether its
+ * load is per hand, its other names. The list is shared, so this is for both
+ * of us.
+ *
+ * Equipment and per hand decide how a load is read, and a set carries its own
+ * copy of per hand from when it was logged. A correction here is nearly
+ * always a mislabel (a kettlebell snatch filed under "other"), so the sets
+ * already logged are brought along rather than left reading the old way, and
+ * the caller is told how many. A set's kind is not brought along: reps can't
+ * become seconds.
+ */
+export async function updateExercise(id: number, raw: unknown): Promise<ExerciseChange> {
+  const parsed = ExercisePatch.safeParse(raw);
+  if (!parsed.success) throw new Error("That change doesn't look right.");
+  const p = parsed.data;
+  if (Object.values(p).every((v) => v === undefined)) throw new Error("Nothing to change: give equipment, kind, per_hand or aliases.");
+  return sql.begin(async (tx) => {
+    const [was] = await tx<ExerciseRow[]>`select id, name, aliases, kind, equipment, per_hand from exercises where id = ${id} for update`;
+    if (!was) throw new Error("That exercise isn't in the list.");
+
+    let aliases = was.aliases;
+    if (p.aliases) {
+      // One spelling each, and never the exercise's own name.
+      aliases = [...new Map(p.aliases.filter((a) => fold(a) !== fold(was.name)).map((a) => [fold(a), a])).values()];
+      const others = await tx<ExerciseRow[]>`select id, name, aliases, kind, equipment, per_hand from exercises where id <> ${id}`;
+      for (const a of aliases) {
+        const taken = exact(a, others);
+        if (taken) throw new Error(`"${a}" is already ${taken.name === a ? "an exercise" : `another name for ${taken.name}`}. Nothing was changed.`);
+      }
+    }
+
+    const [now] = await tx<ExerciseRow[]>`
+      update exercises set
+        equipment = ${p.equipment ?? was.equipment},
+        kind = ${p.kind ?? was.kind},
+        per_hand = ${p.perHand === undefined ? was.per_hand : p.perHand},
+        aliases = ${aliases}
+      where id = ${id} returning id, name, aliases, kind, equipment, per_hand`;
+    const exercise = toExercise(now);
+
+    const [{ n: pastSets }] = await tx<{ n: number }[]>`select count(*)::int as n from sets where exercise_id = ${id}`;
+    await tx`update sets set per_hand = ${exercise.perHand} where exercise_id = ${id} and per_hand <> ${exercise.perHand}`;
+    return { exercise, pastSets, kindChanged: now.kind !== was.kind && pastSets > 0 };
+  });
+}
 
 const ExerciseInput = z
   .object({
@@ -151,9 +218,9 @@ export async function pushPlan(
   author: User,
   owner: User,
   input: PlanInput,
-  opts: { date?: string; standsInFor?: string; position?: number; createMissing?: boolean; client?: Client },
+  opts: { date?: string; standsInFor?: string; position?: number; /** Routines only. Left out, a routine keeps what it had. */ inRotation?: boolean; createMissing?: boolean; client?: Client },
 ): Promise<PushResult> {
-  const all = await sql<ExerciseRow[]>`select id, name, aliases, kind, equipment from exercises`;
+  const all = await sql<ExerciseRow[]>`select id, name, aliases, kind, equipment, per_hand from exercises`;
   const items = input.blocks.flatMap((b) => b.exercises);
   const unknown = [...new Map(items.filter((i) => !exact(i.exercise, all)).map((i) => [fold(i.exercise), i])).values()];
   if (unknown.length && !opts.createMissing) {
@@ -171,7 +238,7 @@ export async function pushPlan(
       const [row] = await tx<ExerciseRow[]>`
         insert into exercises (name, aliases, kind, equipment, created_by)
         values (${i.exercise}, ${i.aliases ?? []}, ${i.kind ?? "load_reps"}, ${i.equipment ?? "other"}, ${author.id})
-        returning id, name, aliases, kind, equipment`;
+        returning id, name, aliases, kind, equipment, per_hand`;
       all.push(row);
     }
 
@@ -190,12 +257,17 @@ export async function pushPlan(
     let id: number;
     if (existing) {
       id = existing.id;
-      await tx`update plans set name = ${input.name}, notes = ${input.notes || null}, stands_in_for = ${standsIn}, updated_at = now() where id = ${id}`;
+      await tx`
+        update plans set name = ${input.name}, notes = ${input.notes || null}, stands_in_for = ${standsIn},
+                         in_rotation = coalesce(${opts.date ? true : (opts.inRotation ?? null)}::boolean, in_rotation),
+                         updated_at = now()
+        where id = ${id}`;
       await tx`delete from plan_blocks where plan_id = ${id}`;
     } else {
       [{ id }] = await tx<{ id: number }[]>`
-        insert into plans (user_id, name, notes, date, stands_in_for, created_by, client)
-        values (${owner.id}, ${input.name}, ${input.notes || null}, ${opts.date ?? null}, ${standsIn}, ${author.id}, ${opts.client ?? "pwa"})
+        insert into plans (user_id, name, notes, date, stands_in_for, in_rotation, created_by, client)
+        values (${owner.id}, ${input.name}, ${input.notes || null}, ${opts.date ?? null}, ${standsIn}, ${opts.date ? true : (opts.inRotation ?? true)},
+                ${author.id}, ${opts.client ?? "pwa"})
         returning id`;
     }
 
@@ -236,7 +308,18 @@ export async function pushPlan(
   return { status: "saved", plan: (await plansById([planId]))[0], created_exercises: unknown.map((i) => i.exercise) };
 }
 
-/** Takes a routine out of the rotation. Sessions that followed it keep their history. */
+/**
+ * Puts a routine in the rotation or takes it out (§7.1). Out, it keeps its
+ * place in the list and can be started by name, but is never offered as next.
+ */
+export async function setInRotation(owner: User, name: string, inRotation: boolean): Promise<void> {
+  const rows = await sql`
+    update plans set in_rotation = ${inRotation}, updated_at = now()
+    where user_id = ${owner.id} and date is null and archived_at is null and lower(name) = lower(${name}) returning id`;
+  if (!rows.length) throw new Error(`${owner.displayName} has no routine called ${name}.`);
+}
+
+/** Removes a routine altogether. Sessions that followed it keep their history. */
 export async function removeRoutine(owner: User, name: string): Promise<void> {
   const rows = await sql`
     update plans set archived_at = now(), position = null
@@ -247,7 +330,7 @@ export async function removeRoutine(owner: User, name: string): Promise<void> {
   for (const [i, r] of left.entries()) await sql`update plans set position = ${i + 1} where id = ${r.id}`;
 }
 
-type PlanRow = { id: number; name: string; notes: string | null; date: string | null; stands_in_name: string | null };
+type PlanRow = { id: number; name: string; notes: string | null; date: string | null; stands_in_name: string | null; in_rotation: boolean };
 type LineRow = ExerciseRow & {
   plan_id: number;
   block_id: number;
@@ -267,11 +350,11 @@ export async function plansById(ids: number[]): Promise<PlanView[]> {
   if (!ids.length) return [];
   const [plans, lines] = await Promise.all([
     sql<PlanRow[]>`
-      select p.id, p.name, p.notes, to_char(p.date, 'YYYY-MM-DD') as date, r.name as stands_in_name
+      select p.id, p.name, p.notes, to_char(p.date, 'YYYY-MM-DD') as date, r.name as stands_in_name, p.in_rotation
       from plans p left join plans r on r.id = p.stands_in_for where p.id = any(${ids})`,
     sql<LineRow[]>`
       select b.plan_id, b.id as block_id, b.label, b.kind as block_kind,
-             x.id, x.name, x.aliases, x.kind, x.equipment,
+             x.id, x.name, x.aliases, x.kind, x.equipment, x.per_hand,
              pe.prescription, pe.target_sets, pe.rep_min, pe.rep_max, pe.target_rir, pe.start_load_kg, pe.step_kg
       from plan_blocks b
       join plan_exercises pe on pe.block_id = b.id
@@ -288,7 +371,7 @@ export async function plansById(ids: number[]): Promise<PlanView[]> {
       if (l.block_id !== last) blocks.push({ label: l.label, kind: l.block_kind, exercises: [] });
       last = l.block_id;
       blocks[blocks.length - 1].exercises.push({
-        exercise: toExercise({ id: l.id, name: l.name, aliases: l.aliases, kind: l.kind, equipment: l.equipment }),
+        exercise: toExercise({ id: l.id, name: l.name, aliases: l.aliases, kind: l.kind, equipment: l.equipment, per_hand: l.per_hand }),
         prescription: l.prescription,
         targetSets: l.target_sets,
         repMin: l.rep_min,
@@ -298,7 +381,7 @@ export async function plansById(ids: number[]): Promise<PlanView[]> {
         stepKg: l.step_kg,
       });
     }
-    return [{ id: p.id, name: p.name, notes: p.notes, date: p.date, standsInFor: p.stands_in_name, blocks }];
+    return [{ id: p.id, name: p.name, notes: p.notes, date: p.date, standsInFor: p.stands_in_name, inRotation: p.in_rotation, blocks }];
   });
 }
 
@@ -308,23 +391,31 @@ export async function plansById(ids: number[]): Promise<PlanView[]> {
  * trained (§7.4). A dated plan counts as the routine it stood in for. With
  * no history, or when the last one has since been removed, the rotation
  * starts from the top.
+ *
+ * A routine kept outside the rotation is listed, last, but is never next,
+ * and training it leaves the rotation where it was. "Last" goes by when the
+ * session was, so a workout entered afterwards for an earlier day counts in
+ * its own place.
  */
 export async function getRoutines(owner: User, date: string): Promise<RoutinesView> {
-  const [rotation, [dated], [last]] = await Promise.all([
-    sql<{ id: number; position: number }[]>`
-      select id, position from plans where user_id = ${owner.id} and date is null and archived_at is null
-      order by position asc nulls last, id asc`,
+  const [all, [dated], [last]] = await Promise.all([
+    sql<{ id: number; in_rotation: boolean }[]>`
+      select id, in_rotation from plans where user_id = ${owner.id} and date is null and archived_at is null
+      order by in_rotation desc, position asc nulls last, id asc`,
     sql<{ id: number }[]>`select id from plans where user_id = ${owner.id} and date = ${date}`,
     sql<{ routine_id: number }[]>`
-      select coalesce(p.stands_in_for, case when p.date is null then p.id end) as routine_id
-      from session_people sp join plans p on p.id = sp.plan_id
-      where sp.user_id = ${owner.id} and coalesce(p.stands_in_for, case when p.date is null then p.id end) is not null
+      select r.id as routine_id
+      from session_people sp
+      join plans p on p.id = sp.plan_id
+      join plans r on r.id = coalesce(p.stands_in_for, case when p.date is null then p.id end)
+      where sp.user_id = ${owner.id} and r.in_rotation
         and exists (select 1 from sets t where t.session_id = sp.session_id and t.user_id = sp.user_id)
       order by sp.joined_at desc limit 1`,
   ]);
-  const plans = await plansById([...rotation.map((r) => r.id), ...(dated ? [dated.id] : [])]);
+  const plans = await plansById([...all.map((r) => r.id), ...(dated ? [dated.id] : [])]);
   const routines = plans.filter((p) => p.date === null);
+  const rotation = routines.filter((p) => p.inRotation);
   const at = last ? rotation.findIndex((r) => r.id === last.routine_id) : -1;
-  const next = routines.length ? routines[(at + 1) % routines.length].name : null;
+  const next = rotation.length ? rotation[(at + 1) % rotation.length].name : null;
   return { routines, dated: plans.find((p) => p.date !== null) ?? null, next };
 }

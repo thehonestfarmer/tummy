@@ -24,12 +24,28 @@ import { changeFridge, getFridge } from "./fridge";
 import { createNamedDraft, FoodPatchSchema, getFood, getLibrary, readDraft, searchFoods, updateFood } from "./foods";
 import { getGuidelines, SectionSchema, updateGuideline } from "./guidance";
 import { once } from "./once";
-import { getRoutines, listExercises, PlanInput, pushPlan, removeRoutine, type PlanView } from "./plans";
+import { EQUIPMENT, EXERCISE_KINDS, getRoutines, listExercises, PlanInput, pushPlan, removeRoutine, setInRotation, updateExercise, type PlanView } from "./plans";
 import { CorrectionSchema, PrintedSchema, type Printed } from "./printed";
 import { learnAlias, quickLog, resolvePending, undoLast, type PendingItem } from "./quicklog";
 import { lastZoneOf } from "./tokens";
 import { deleteRun, logRun, recentRuns } from "./runs";
-import { deleteSet, exerciseHistory, finishWorkout, getWorkout, logSet, startWorkout, updateSet, type SetView, type WorkoutView } from "./workout";
+import {
+  BACKDATE_DAYS,
+  checkSet,
+  deleteSet,
+  exerciseHistory,
+  finishWorkout,
+  getSession,
+  getWorkout,
+  logSet,
+  moveSets,
+  pastSession,
+  startWorkout,
+  updateSet,
+  type PastSession,
+  type SetView,
+  type WorkoutView,
+} from "./workout";
 import { dateIn, isDate } from "./zone";
 
 /**
@@ -152,6 +168,7 @@ function planOut(p: PlanView) {
     name: p.name,
     ...(p.date ? { date: p.date } : {}),
     ...(p.standsInFor ? { stands_in_for: p.standsInFor } : {}),
+    ...(p.inRotation ? {} : { in_rotation: false }),
     ...(p.notes ? { notes: p.notes } : {}),
     blocks: p.blocks.map((b) => ({
       ...(b.label ? { label: b.label } : {}),
@@ -211,7 +228,29 @@ function workoutOut(w: WorkoutView) {
           })),
         }
       : null,
-    ...(s?.open ? {} : { start_offers: w.choices.map((c) => ({ name: c.name, ...(c.dated ? { for_today: true } : {}), ...(c.next ? { next: true } : {}) })) }),
+    ...(s?.open
+      ? {}
+      : {
+          start_offers: w.choices.map((c) => ({
+            name: c.name,
+            ...(c.dated ? { for_today: true } : {}),
+            ...(c.next ? { next: true } : {}),
+            ...(c.inRotation ? {} : { in_rotation: false }),
+          })),
+        }),
+  };
+}
+
+/** A finished session as an assistant should read it: what a workout entered after the fact is answered with. */
+function pastOut(s: PastSession) {
+  return {
+    session_id: s.id,
+    date: s.date,
+    open: s.open,
+    plan: s.planName,
+    ...(s.rating !== null ? { rating: s.rating } : {}),
+    ...(s.note ? { note: s.note } : {}),
+    exercises: s.exercises.map((e) => ({ exercise: e.exercise.name, exercise_id: e.exercise.id, equipment: e.exercise.equipment, sets: e.sets.map(setOut) })),
   };
 }
 
@@ -864,8 +903,9 @@ export function mcpHandlerFor(user: User, client: Client) {
         const view = await getRoutines(person, await today());
         return {
           whose: person.displayName,
-          rotation: view.routines.map(planOut),
+          rotation: view.routines.filter((p) => p.inRotation).map(planOut),
           next_in_rotation: view.next,
+          out_of_rotation: view.routines.filter((p) => !p.inRotation).map(planOut),
           ...(view.dated ? { dated_plan_today: planOut(view.dated) } : {}),
         };
       };
@@ -879,11 +919,60 @@ export function mcpHandlerFor(user: User, client: Client) {
             "this before writing a plan and use these names: a plan that names an exercise in a new way would " +
             "otherwise split its history in two. Equipment decides how a load is counted: barbell and machine " +
             "loads are the total including the 20 kg bar; dumbbell and kettlebell loads are per hand including " +
-            "the 2.5 kg handle; a bodyweight load is the weight added.",
+            "the 2.5 kg handle, unless the exercise's perHand says otherwise; a bodyweight load is the weight " +
+            "added. An exercise filed wrongly is corrected with update_exercise.",
           inputSchema: z.object({ query: z.string().max(120).optional().describe("Part of a name. Omit for all.") }),
           annotations: { readOnlyHint: true, openWorldHint: false },
         },
         (input) => run(async () => ({ exercises: await listExercises(input.query) })),
+      );
+
+      server.registerTool(
+        "update_exercise",
+        {
+          title: "Correct an exercise",
+          description:
+            "Corrects an exercise in the shared list: its equipment, the kind of set it takes, whether its load is " +
+            "per hand, and its other names. Send only what changes. Use it when an exercise was filed wrongly, " +
+            "such as a kettlebell snatch saved with equipment 'other'. The list is shared, so the change is for " +
+            "both people. Changing equipment or per_hand changes how loads are read, including the sets already " +
+            "logged: they are brought along, and the result says how many, so tell the person. The numbers " +
+            "themselves are never changed. Changing kind does not convert old sets: they keep the kind they " +
+            "were logged with. Only when the person asks, or agrees after you point out the mislabel.",
+          inputSchema: z.object({
+            exercise: z.string().min(1).max(120).describe("The exercise's name or one of its other names, as list_exercises gives it."),
+            equipment: z.enum(EQUIPMENT).optional().describe("barbell and machine loads are totals; dumbbell and kettlebell loads are per hand; a bodyweight load is the weight added."),
+            kind: z.enum(EXERCISE_KINDS).optional().describe("What a set is measured in: load_reps, time (seconds), distance (meters) or rounds."),
+            per_hand: z
+              .boolean()
+              .nullable()
+              .optional()
+              .describe("Overrides what the equipment says: false for one dumbbell or kettlebell held in both hands (goblet squat, two-handed swing), true for a load held in each hand. null goes back to the equipment's answer."),
+            aliases: z.array(z.string().min(1).max(120)).max(20).optional().describe("The full list of other names, replacing the current one. Read the current list from list_exercises first and send it back with the change."),
+            request_id: requestId,
+          }),
+          annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+        },
+        (input) =>
+          write("update_exercise", input, async () => {
+            const found = (await listExercises()).find((e) => [e.name, ...e.aliases].some((n) => n.toLowerCase() === input.exercise.toLowerCase()));
+            if (!found) throw new Error(`No exercise is called exactly "${input.exercise}". Check list_exercises.`);
+            const r = await updateExercise(found.id, { equipment: input.equipment, kind: input.kind, perHand: input.per_hand, aliases: input.aliases });
+            const sets = (n: number) => `${n} set${n === 1 ? "" : "s"}`;
+            // What a logged number means under an exercise: this, not the equipment's name, is what a change can alter.
+            const read = (e: { equipment: string; perHand: boolean }) => (e.perHand ? "per hand" : e.equipment === "bodyweight" ? "the weight added to bodyweight" : "the total");
+            const differently = r.pastSets > 0 && read(found) !== read(r.exercise);
+            const said = [
+              `Changed ${r.exercise.name}.`,
+              !r.pastSets
+                ? "It has no sets logged yet, so nothing already logged is affected."
+                : differently
+                  ? `The loads of its ${sets(r.pastSets)} already logged (both people together) will now be read as ${read(r.exercise)}; until now they were read as ${read(found)}. The numbers themselves are unchanged. Tell the person.`
+                  : `The loads of its ${sets(r.pastSets)} already logged are read as before: ${read(r.exercise)}.`,
+              r.kindChanged ? `Those past sets keep the kind they were logged with; only new sets are ${r.exercise.kind} sets.` : "",
+            ];
+            return { message: said.filter(Boolean).join(" "), exercise: r.exercise, past_sets: r.pastSets, past_sets_read_differently: differently ? r.pastSets : 0 };
+          }),
       );
 
       server.registerTool(
@@ -892,7 +981,9 @@ export function mcpHandlerFor(user: User, client: Client) {
           title: "Routines and what's next",
           description:
             "A person's routines in rotation order, which one the rotation says is next, and today's dated plan " +
-            "if one was pushed (it wins over the rotation today). Read this before replacing a routine.",
+            "if one was pushed (it wins over the rotation today). out_of_rotation lists routines the person keeps " +
+            "but which are never next: conditioning, a deload, a one-off. They are started by name only; never " +
+            "offer one as what comes next. Read this before replacing a routine.",
           inputSchema: z.object({ whose }),
           annotations: { readOnlyHint: true, openWorldHint: false },
         },
@@ -906,7 +997,8 @@ export function mcpHandlerFor(user: User, client: Client) {
           description:
             "Creates a routine, or replaces the routine of the same name: 'Upper A', 'Lower B'. A routine has no " +
             "date; the app offers the next one in the rotation each time the person starts a workout. Replacing " +
-            "one keeps every set already logged. The gym loads in these steps: barbell 2.5 kg total, dumbbells " +
+            "one keeps every set already logged. For a routine that should exist but never be offered as next " +
+            "(conditioning, a deload, a one-off), send in_rotation: false. The gym loads in these steps: barbell 2.5 kg total, dumbbells " +
             "2.5 kg per hand from 2.5 to 20 kg, weighted bodyweight 1.25 kg. The app raises loads on its own by " +
             "one step when every working set reaches rep_max, and never lowers them: to deload, or to add load " +
             "to a bodyweight exercise, push the routine again with new start loads. Keep each exercise's " +
@@ -914,6 +1006,10 @@ export function mcpHandlerFor(user: User, client: Client) {
           inputSchema: PlanInput.extend({
             whose,
             position: z.number().int().min(1).max(20).optional().describe("Place in the rotation, from 1. A new routine goes last by default."),
+            in_rotation: z
+              .boolean()
+              .optional()
+              .describe("false keeps the routine out of the rotation: it can be started by name but is never next, and doing it doesn't move the rotation on. Left out, a new routine is in the rotation and a replaced one keeps what it had. To change only this, use set_routine_rotation."),
             create_missing: createMissing,
             request_id: requestId,
           }),
@@ -921,8 +1017,8 @@ export function mcpHandlerFor(user: User, client: Client) {
         },
         (input) =>
           write("push_routine", input, async () => {
-            const { whose: who, position, create_missing, ...plan } = input;
-            const result = await pushPlan(user, await owner(who), plan, { position, createMissing: create_missing, client });
+            const { whose: who, position, in_rotation, create_missing, ...plan } = input;
+            const result = await pushPlan(user, await owner(who), plan, { position, inRotation: in_rotation, createMissing: create_missing, client });
             if (result.status !== "saved") return result;
             return { status: "saved", created_exercises: result.created_exercises, ...(await routinesOut(who)) };
           }),
@@ -954,11 +1050,32 @@ export function mcpHandlerFor(user: User, client: Client) {
       );
 
       server.registerTool(
+        "set_routine_rotation",
+        {
+          title: "Put a routine in or out of the rotation",
+          description:
+            "Changes only whether a routine is part of the rotation, leaving its exercises alone. in_rotation: " +
+            "false keeps the routine, and it can still be started by name, but it is never offered as next and " +
+            "doing it doesn't move the rotation on: for kettlebell conditioning, a deload, a one-off. true puts " +
+            "it back at its old place.",
+          inputSchema: z.object({ whose, name: z.string().min(1).max(60), in_rotation: z.boolean(), request_id: requestId }),
+          annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+        },
+        (input) =>
+          write("set_routine_rotation", input, async () => {
+            const person = await owner(input.whose);
+            await setInRotation(person, input.name, input.in_rotation);
+            return { message: `${input.name} is ${input.in_rotation ? "in" : "out of"} ${person.displayName}'s rotation.`, ...(await routinesOut(input.whose)) };
+          }),
+      );
+
+      server.registerTool(
         "remove_routine",
         {
-          title: "Take a routine out of the rotation",
+          title: "Remove a routine",
           description:
-            "Removes a routine by name. Sets logged under it are kept. Only when the person asks for it directly.",
+            "Removes a routine by name, for good. Sets logged under it are kept. Only when the person asks for it " +
+            "directly. To keep a routine but stop it being offered as next, use set_routine_rotation instead.",
           inputSchema: z.object({ whose, name: z.string().min(1).max(60), request_id: requestId }),
           annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
         },
@@ -1012,6 +1129,32 @@ export function mcpHandlerFor(user: User, client: Client) {
         (input) => run(() => workoutOf(input.whose)),
       );
 
+      const pastDate = z
+        .string()
+        .refine(isDate, "YYYY-MM-DD")
+        .optional()
+        .describe(
+          `Only for a workout that already happened on an earlier day: that day, YYYY-MM-DD, in the person's own calendar (get_workout gives today's date; work 'yesterday' out from it). Up to ${BACKDATE_DAYS} days back, never ahead. Leave out for a workout happening now.`,
+        );
+      const exerciseNamed = async (name: string) => {
+        const matches = (await listExercises()).filter((e) => [e.name, ...e.aliases].some((n) => n.toLowerCase() === name.toLowerCase()));
+        if (matches.length === 1) return matches[0];
+        const near = await listExercises(name);
+        throw new Error(
+          `No exercise is called exactly "${name}". ${near.length ? `Did they mean: ${near.slice(0, 5).map((e) => e.name).join(", ")}?` : "Check list_exercises."} Ask rather than guess.`,
+        );
+      };
+      const pastResult = async (person: User, sessionId: number, message: string) => {
+        const session = await getSession(person, sessionId);
+        return {
+          message,
+          whose: person.displayName,
+          session_id: sessionId,
+          past_session: session ? pastOut(session) : null,
+          next_step: `This session is finished and belongs to its own date. Add each further exercise with log_sets and session_id: ${sessionId} (no date). Correct a set with edit_set, delete_set or move_sets by its set_id.`,
+        };
+      };
+
       server.registerTool(
         "start_workout",
         {
@@ -1019,21 +1162,49 @@ export function mcpHandlerFor(user: User, client: Client) {
           description:
             "Starts a person's workout, or joins the one the other has open. `plan` is the name of one of " +
             "that person's routines, or omitted to use today's dated plan if there is one and otherwise the next " +
-            "routine in the rotation. no_plan: true starts with no plan. Only when the person asks to start.",
-          inputSchema: z.object({ whose: forWhom, plan: z.string().max(60).optional(), no_plan: z.boolean().optional(), request_id: requestId }),
+            "routine in the rotation. no_plan: true starts with no plan. Only when the person asks to start.\n\n" +
+            "TO LOG A WORKOUT FROM AN EARLIER DAY (\"I did Lower A yesterday\"): call this with `date` set to that " +
+            "day and `plan` set to the routine they did (or no_plan: true), so the rotation moves on as it would " +
+            "have. It makes a session on that date that is already finished: it never shows as in progress, " +
+            "and a workout open today is left alone. It returns a session_id; then call log_sets once per " +
+            `exercise with that session_id. The date can be up to ${BACKDATE_DAYS} days back and never in the future. If ` +
+            "that person already has a session on that date the call is refused and names its session_id: add " +
+            "to that one with log_sets and session_id rather than making a second. Never write a past workout " +
+            "into a note instead: only logged sets count in exercise history and progression.",
+          inputSchema: z.object({
+            whose: forWhom,
+            plan: z.string().max(60).optional().describe("A routine's name, in the rotation or out of it. With a past `date`, give this or no_plan: nothing is assumed for a day gone by."),
+            no_plan: z.boolean().optional(),
+            date: pastDate,
+            request_id: requestId,
+          }),
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         },
         (input) =>
           write("start_workout", input, async () => {
             const person = await owner(input.whose);
-            const now = await getWorkout(person, await today());
+            const now = await today();
+            if (input.date && input.date !== now) {
+              // A day gone by: the plan is named, since "next in the rotation" is about today.
+              const view = await getRoutines(person, input.date);
+              const plans = [...(view.dated ? [view.dated] : []), ...view.routines];
+              const plan = input.plan ? plans.find((p) => p.name.toLowerCase() === input.plan!.toLowerCase()) : undefined;
+              if (input.plan && !input.no_plan && !plan) throw new Error(`No routine called ${input.plan}. The choices are: ${plans.map((p) => p.name).join(", ") || "none"}.`);
+              if (!plan && !input.no_plan) {
+                throw new Error(`Which routine was it on ${input.date}? Send plan (${plans.map((p) => p.name).join(", ") || "there are no routines"}) or no_plan: true. Nothing was written.`);
+              }
+              const id = await pastSession(person, now, await tz(), { date: input.date, planId: input.no_plan ? null : plan!.id });
+              return pastResult(person, id, `Made ${person.displayName}'s ${input.no_plan ? "workout" : plan!.name} on ${input.date}, already finished, with no sets yet.`);
+            }
+            const live = await getWorkout(person, now);
+            // With nothing named, the dated plan or the rotation's next; never a routine kept out of the rotation.
             const choice = input.no_plan
               ? null
               : input.plan
-                ? now.choices.find((c) => c.name.toLowerCase() === input.plan!.toLowerCase())
-                : (now.choices[0] ?? null);
-            if (choice === undefined) throw new Error(`No routine called ${input.plan}. The choices are: ${now.choices.map((c) => c.name).join(", ") || "none"}.`);
-            await startWorkout(person, await today(), choice?.id ?? null);
+                ? live.choices.find((c) => c.name.toLowerCase() === input.plan!.toLowerCase())
+                : (live.choices.find((c) => c.next) ?? null);
+            if (choice === undefined) throw new Error(`No routine called ${input.plan}. The choices are: ${live.choices.map((c) => c.name).join(", ") || "none"}.`);
+            await startWorkout(person, now, choice?.id ?? null);
             return workoutOf(input.whose);
           }),
       );
@@ -1046,33 +1217,49 @@ export function mcpHandlerFor(user: User, client: Client) {
             "Logs sets of one exercise into a person's open workout, in the order given. Name the exercise as " +
             "get_workout or list_exercises does; an exercise that isn't in today's plan is added to this session " +
             "only. Log what the person says they did, never the plan's numbers. If no workout is open, " +
-            "start_workout first.",
+            "start_workout first.\n\n" +
+            "FOR A WORKOUT FROM AN EARLIER DAY, do not start one today. Either send session_id (from " +
+            "start_workout with a date, or from an earlier log_sets result) to add to that finished session, or " +
+            "send `date` alone to make a finished session with no plan on that day and log into it; the result " +
+            "gives its session_id, which every later call for that workout must use. A `date` on which the " +
+            "person already has a session is refused, naming its session_id, so the same workout told twice " +
+            `is not logged twice. Up to ${BACKDATE_DAYS} days back, never ahead. Sets logged this way are stamped on that day, in ` +
+            "the order given, and count in exercise history and progression like any others.",
           inputSchema: z.object({
             whose: forWhom,
             exercise: z.string().min(1).max(120).describe("The exercise's name or one of its other names."),
             sets: z.array(z.object(setFields)).min(1).max(20),
             said: z.string().max(500).optional().describe("The person's own words, kept with the sets."),
+            date: pastDate,
+            session_id: z
+              .number()
+              .int()
+              .optional()
+              .describe("A finished session to add these sets to: the explicit way to add to a day that already has a session. Not for the workout open now. Send this or date, not both."),
             request_id: requestId,
           }),
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         },
         (input) =>
           write("log_sets", input, async () => {
-            const matches = (await listExercises()).filter((e) => [e.name, ...e.aliases].some((n) => n.toLowerCase() === input.exercise.toLowerCase()));
-            if (matches.length !== 1) {
-              const near = await listExercises(input.exercise);
-              throw new Error(
-                `No exercise is called exactly "${input.exercise}". ${near.length ? `Did they mean: ${near.slice(0, 5).map((e) => e.name).join(", ")}?` : "Check list_exercises."} Ask rather than guess.`,
-              );
-            }
+            const exercise = await exerciseNamed(input.exercise);
             const person = await owner(input.whose);
+            const now = await today();
+            if (input.session_id !== undefined && input.date) throw new Error("Send session_id or date, not both. Nothing was logged.");
+            // The whole list is checked first, so a bad set leaves nothing half-logged and no empty session on a past day.
+            for (const s of input.sets) await checkSet(toSetInput(exercise.id, s));
+            const past =
+              input.session_id !== undefined
+                ? await pastSession(person, now, await tz(), { sessionId: input.session_id })
+                : input.date && input.date !== now
+                  ? await pastSession(person, now, await tz(), { date: input.date, planId: null })
+                  : undefined;
             for (const s of input.sets) {
-              await logSet(person, toSetInput(matches[0].id, s), { source: "mcp", client, inputText: input.said, enteredBy: user });
+              await logSet(person, toSetInput(exercise.id, s), { source: "mcp", client, inputText: input.said, enteredBy: user, pastSessionId: past });
             }
-            return {
-              message: `Logged ${input.sets.length} set${input.sets.length === 1 ? "" : "s"} of ${matches[0].name} for ${person.displayName}.`,
-              ...(await workoutOf(input.whose)),
-            };
+            const message = `Logged ${input.sets.length} set${input.sets.length === 1 ? "" : "s"} of ${exercise.name} for ${person.displayName}`;
+            if (past !== undefined) return pastResult(person, past, `${message}, in the finished session on its own date.`);
+            return { message: `${message}.`, ...(await workoutOf(input.whose)) };
           }),
       );
 
@@ -1080,7 +1267,9 @@ export function mcpHandlerFor(user: User, client: Client) {
         "edit_set",
         {
           title: "Correct a set",
-          description: "Changes a set, by set_id from get_workout, for the same person get_workout was read for. Send only the fields that change.",
+          description:
+            "Changes a set's numbers, by set_id from get_workout, get_exercise_history or a log_sets result, for the person whose set it is. " +
+            "Send only the fields that change. A set logged under the wrong exercise is moved with move_sets, not edited.",
           inputSchema: z.object({ whose: forWhom, set_id: z.number().int(), ...setFields, request_id: requestId }),
           annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
         },
@@ -1109,6 +1298,41 @@ export function mcpHandlerFor(user: User, client: Client) {
       );
 
       server.registerTool(
+        "move_sets",
+        {
+          title: "Move sets to another exercise",
+          description:
+            "Re-points one or more logged sets at a different exercise, for sets logged under the wrong name. " +
+            "Each set keeps its session, its place in the order, the time it was logged and its numbers; only " +
+            "the exercise changes, so both exercises' histories come out right. Use this instead of logging the " +
+            "sets again and deleting the old ones, which loses when they were done. set_ids come from " +
+            "get_workout, get_exercise_history or a log_sets result, and must all belong to the person named " +
+            "by `whose`. All of them move or none do. If the two exercises count load differently (per hand or " +
+            "total), the result says how many sets are now read the other way.",
+          inputSchema: z.object({
+            whose: forWhom,
+            set_ids: z.array(z.number().int()).min(1).max(50),
+            to_exercise: z.string().min(1).max(120).describe("The exercise the sets belong to: its name or one of its other names, as list_exercises gives it."),
+            request_id: requestId,
+          }),
+          annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+        },
+        (input) =>
+          write("move_sets", input, async () => {
+            const to = await exerciseNamed(input.to_exercise);
+            const person = await owner(input.whose);
+            const r = await moveSets(person, input.set_ids, to.id);
+            const n = r.moved.length;
+            return {
+              message:
+                `Moved ${n} set${n === 1 ? "" : "s"} of ${person.displayName}'s to ${r.to.name}, each at its original time.` +
+                (r.reread ? ` ${r.reread} of them ${r.reread === 1 ? "has its load" : "have their loads"} now read as ${r.to.perHand ? "per hand" : "a total"}, as ${r.to.name} counts it; the numbers are unchanged.` : ""),
+              moved: r.moved.map((m) => ({ set_id: m.id, date: m.date, from: m.from, to: r.to.name })),
+            };
+          }),
+      );
+
+      server.registerTool(
         "finish_workout",
         {
           title: "Finish the workout",
@@ -1128,8 +1352,9 @@ export function mcpHandlerFor(user: User, client: Client) {
         {
           title: "An exercise over time",
           description:
-            "Every set of one exercise for one person, newest day first, warm-ups marked. Read this before " +
-            "changing a routine's loads or rep ranges.",
+            "Every set of one exercise for one person, newest day first, warm-ups marked, each with its set_id. " +
+            "A workout entered afterwards for an earlier day appears under that day. Read this before changing a " +
+            "routine's loads or rep ranges.",
           inputSchema: z.object({
             whose,
             exercise: z.string().min(1).max(120),

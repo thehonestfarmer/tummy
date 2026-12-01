@@ -117,7 +117,7 @@ export function WhoSwitch({ slug, path }: { slug: string; path: string }) {
  */
 export function StartChooser({ view, onStarted }: { view: WorkoutView; onStarted: (next: WorkoutView) => void }) {
   const { other, query } = useWho(view.who.slug);
-  const [picked, setPicked] = useState<number | null>(view.choices[0]?.id ?? null);
+  const [picked, setPicked] = useState<number | null>(view.choices.find((c) => c.next)?.id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const name = view.choices.find((c) => c.id === picked)?.name;
@@ -139,8 +139,8 @@ export function StartChooser({ view, onStarted }: { view: WorkoutView; onStarted
           <button key={c.id} aria-pressed={picked === c.id} onClick={() => setPicked(c.id)} className={row(picked === c.id)}>
             <span className="min-w-0 flex-1 truncate text-[1.05rem]">{c.name}</span>
             <span className="shrink-0 text-[0.8rem] text-ink-faint">
-              {c.dated ? "for today" : c.next ? "next up" : ""}
-              {c.dated || c.next ? " · " : ""}
+              {c.dated ? "for today" : c.next ? "next up" : c.inRotation ? "" : "not in rotation"}
+              {c.dated || c.next || !c.inRotation ? " · " : ""}
               {c.exercises} exercises
             </span>
           </button>

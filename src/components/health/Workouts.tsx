@@ -36,7 +36,7 @@ function Routine({ r, open, onToggle, start }: { r: RoutineCard; open: boolean; 
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[1.1rem]">{r.name}</span>
           <span className="block text-[0.8rem] text-ink-faint">
-            {[r.date ? "for today" : r.next ? "next up" : null, `${count} exercises`, r.lastDone ? `last done ${formatDay(r.lastDone)}` : "not done yet"]
+            {[r.date ? "for today" : r.next ? "next up" : r.inRotation ? null : "not in rotation", `${count} exercises`, r.lastDone ? `last done ${formatDay(r.lastDone)}` : "not done yet"]
               .filter(Boolean)
               .join(" · ")}
           </span>

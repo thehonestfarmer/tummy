@@ -5,7 +5,8 @@ import type { User } from "../auth";
 import type { Slug } from "../config";
 import type { Client } from "./client";
 import { fold } from "./fold";
-import { EQUIPMENT, EXERCISE_KINDS, getRoutines, listExercises, plansById, type ExerciseView, type PlanExerciseView, type PlanView } from "./plans";
+import { countsPerHand, EQUIPMENT, EXERCISE_KINDS, getRoutines, listExercises, plansById, type Equipment, type ExerciseView, type PlanExerciseView, type PlanView } from "./plans";
+import { isDate, shiftDate } from "./zone";
 
 /*
  * The session (healthspec.md §7.4) and progression (§7.5). A session belongs
@@ -85,8 +86,11 @@ export type WorkoutView = {
   trained: boolean;
   /** Your partner's open session, when you aren't in it yet. */
   joinable: { by: string; planName: string | null } | null;
-  /** What Start workout offers: today's dated plan, else the rotation with the next one first. */
-  choices: { id: number; name: string; dated: boolean; next: boolean; exercises: number }[];
+  /**
+   * What Start workout offers: today's dated plan, else the rotation with the next one first, then the
+   * routines kept outside the rotation. The one to put forward is the one marked `next`, when there is one.
+   */
+  choices: { id: number; name: string; dated: boolean; next: boolean; inRotation: boolean; exercises: number }[];
 };
 
 /** A session nobody has touched for this long is over (§7.4). */
@@ -236,6 +240,7 @@ export async function getWorkout(me: User, today: string, extra: number[] = []):
       name: p.name,
       dated: p.date !== null,
       next: routines.dated ? p.date !== null : p.name === routines.next,
+      inRotation: p.inRotation,
       exercises: p.blocks.reduce((n, b) => n + b.exercises.length, 0),
     }))
     .sort((a, b) => Number(b.next) - Number(a.next));
@@ -365,34 +370,186 @@ export const SetInput = z.object({
 
 export type SetInput = z.infer<typeof SetInput>;
 
-/** Logs one set into `me`'s open session, which a partner may do on their behalf. Its kind and how its load is counted come from the exercise. */
-export async function logSet(
-  me: User,
-  raw: unknown,
-  ctx: { source: "touch" | "voice" | "mcp"; client?: Client; inputText?: string; /** Who typed it, when that isn't `me`. */ enteredBy?: User },
-): Promise<number> {
+/** A set as sent, checked against its exercise: a set must carry the number its kind is measured in. */
+async function readSet(raw: unknown) {
   const parsed = SetInput.safeParse(raw);
   if (!parsed.success) throw new Error("That set doesn't look right.");
   const p = parsed.data;
-  const sessionId = await openSession(me);
-  const [exercise] = await sql<{ id: number; kind: ExerciseView["kind"]; equipment: string }[]>`
-    select id, kind, equipment from exercises where id = ${p.exerciseId}`;
+  const [exercise] = await sql<{ id: number; kind: ExerciseView["kind"]; equipment: Equipment; per_hand: boolean | null }[]>`
+    select id, kind, equipment, per_hand from exercises where id = ${p.exerciseId}`;
   if (!exercise) throw new Error("That exercise isn't in the list.");
   const needs = { load_reps: p.reps, time: p.seconds, distance: p.meters, rounds: p.rounds }[exercise.kind];
   if (needs === null || needs === undefined) throw new Error("That set is missing its number.");
-  const perHand = exercise.equipment === "dumbbell" || exercise.equipment === "kettlebell";
+  return { p, exercise };
+}
+
+/** Throws what `logSet` would, without logging: for checking a whole list before any of it is written. */
+export async function checkSet(raw: unknown): Promise<void> {
+  await readSet(raw);
+}
+
+/**
+ * Logs one set into `me`'s open session, which a partner may do on their
+ * behalf. Its kind and how its load is counted come from the exercise.
+ *
+ * With `pastSessionId` (from `pastSession`) the set goes into that finished
+ * session instead, and the session stays finished. Its time is two minutes
+ * after that person's last set there, so sets entered afterwards keep the
+ * order they were given in and belong to the session's day, not to the
+ * moment they were typed.
+ */
+export async function logSet(
+  me: User,
+  raw: unknown,
+  ctx: { source: "touch" | "voice" | "mcp"; client?: Client; inputText?: string; /** Who typed it, when that isn't `me`. */ enteredBy?: User; pastSessionId?: number },
+): Promise<number> {
+  const { p, exercise } = await readSet(raw);
+  const past = ctx.pastSessionId ?? null;
+  const sessionId = past ?? (await openSession(me));
+  const perHand = countsPerHand(exercise.equipment, exercise.per_hand);
+  const at =
+    past === null
+      ? sql`now()`
+      : sql`(select least(now(), greatest(s.started_at, coalesce((select max(logged_at) from sets where session_id = s.id and user_id = ${me.id}), s.started_at))
+                                 + interval '2 minutes')
+             from sessions s where s.id = ${past})`;
   const [{ id }] = await sql<{ id: number }[]>`
     insert into sets (session_id, user_id, exercise_id, set_order, kind, warmup, load_kg, per_hand, reps, rir, seconds, meters, rounds, rating,
-                      source, client, input_text, entered_by)
+                      source, client, input_text, entered_by, logged_at)
     values (${sessionId}, ${me.id}, ${exercise.id},
             (select coalesce(max(set_order), 0) + 1 from sets where session_id = ${sessionId} and user_id = ${me.id}),
             ${exercise.kind}, ${p.warmup ?? false}, ${p.loadKg ?? null}, ${perHand}, ${p.reps ?? null}, ${p.rir ?? null},
             ${p.seconds ?? null}, ${p.meters ?? null}, ${p.rounds ?? null}, ${p.rating ?? null},
-            ${ctx.source}, ${ctx.client ?? "pwa"}, ${ctx.inputText ?? null}, ${(ctx.enteredBy ?? me).id})
+            ${ctx.source}, ${ctx.client ?? "pwa"}, ${ctx.inputText ?? null}, ${(ctx.enteredBy ?? me).id}, ${at})
     returning id`;
-  // Logging again after Finish means it wasn't finished.
-  await sql`update session_people set finished_at = null where session_id = ${sessionId} and user_id = ${me.id}`;
+  if (past === null) {
+    // Logging again after Finish means it wasn't finished.
+    await sql`update session_people set finished_at = null where session_id = ${sessionId} and user_id = ${me.id}`;
+  } else {
+    // A finished session ends with its last set, whoever's it was.
+    await sql`update sessions set ended_at = greatest(ended_at, (select logged_at from sets where id = ${id})) where id = ${past} and ended_at is not null`;
+    await sql`
+      update session_people set finished_at = greatest(finished_at, (select logged_at from sets where id = ${id}))
+      where session_id = ${past} and user_id = ${me.id}`;
+  }
   return id;
+}
+
+/** How far back a workout can be entered after the fact. */
+export const BACKDATE_DAYS = 14;
+
+/** The time of day a workout entered afterwards is given, on its own date: nobody said when it was. */
+const PAST_HOUR = "12:00";
+
+/** Where sets entered after the fact go: a finished session by id, or a new one on a past date. */
+export type PastTarget = { sessionId: number } | { date: string; planId: number | null };
+
+/**
+ * The finished session that a workout entered after the fact goes into,
+ * made if need be (§7.4). Returns its id, for `logSet`.
+ *
+ * A new one is born finished, at midday on its own date in `tz`, so it is
+ * never the open session: Home never shows it as in progress, the partner is
+ * never asked to join it, and the session open today is not touched. Its
+ * times are on its date, so history, progression and the rotation, which all
+ * go by when a session was, put it where it belongs.
+ *
+ * A date takes one session per person here. A second call for the same date
+ * is refused with that session's id, and sending the id is how more is added
+ * to it: a retry or a second telling of the same workout must not become two.
+ */
+export async function pastSession(me: User, today: string, tz: string, target: PastTarget): Promise<number> {
+  const inWindow = (date: string) => {
+    if (date > today) throw new Error(`${date} hasn't happened yet (today is ${today}). A workout can't be logged ahead of time.`);
+    if (date < shiftDate(today, -BACKDATE_DAYS)) {
+      throw new Error(`${date} is more than ${BACKDATE_DAYS} days back (today is ${today}). A workout can only be entered up to ${BACKDATE_DAYS} days late.`);
+    }
+  };
+  return sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext('tummy:session'))`;
+
+    if ("sessionId" in target) {
+      const [s] = await tx<{ id: number; date: string; open: boolean }[]>`
+        select id, to_char(date, 'YYYY-MM-DD') as date, ended_at is null as open from sessions where id = ${target.sessionId}`;
+      if (!s) throw new Error(`There is no session ${target.sessionId}.`);
+      if (s.open) throw new Error("That session is still open: log into it without session_id or date.");
+      inWindow(s.date);
+      // Someone who wasn't in it joins it as of when it was, already finished.
+      await tx`
+        insert into session_people (session_id, user_id, joined_at, finished_at)
+        select id, ${me.id}, started_at, ended_at from sessions where id = ${s.id}
+        on conflict (session_id, user_id) do nothing`;
+      return s.id;
+    }
+
+    const { date, planId } = target;
+    if (!isDate(date)) throw new Error("A date is written YYYY-MM-DD.");
+    inWindow(date);
+    if (date === today) throw new Error("Today's workout is started and logged as usual, with no date.");
+    if (planId !== null) {
+      const [plan] = await tx`select 1 from plans where id = ${planId} and user_id = ${me.id} and archived_at is null`;
+      if (!plan) throw new Error("That plan isn't one of theirs any more.");
+    }
+    const there = await tx<{ id: number; plan: string | null; sets: number }[]>`
+      select s.id, p.name as plan, (select count(*)::int from sets t where t.session_id = s.id and t.user_id = sp.user_id) as sets
+      from sessions s join session_people sp on sp.session_id = s.id and sp.user_id = ${me.id} left join plans p on p.id = sp.plan_id
+      where s.date = ${date} order by s.started_at`;
+    if (there.length) {
+      const list = there.map((x) => `session_id ${x.id} (${x.plan ?? "no plan"}, ${x.sets} set${x.sets === 1 ? "" : "s"})`).join("; ");
+      throw new Error(
+        `${me.displayName} already has a workout on ${date}: ${list}. Nothing was written. To add to it, call log_sets with session_id: ${there[0].id} ` +
+          `in place of date. If the person is telling you about that same workout again, it is already logged.`,
+      );
+    }
+    const [{ id }] = await tx<{ id: number }[]>`
+      insert into sessions (date, started_by, started_at, ended_at)
+      select ${date}::date, ${me.id}, t.at, t.at from (select (${date}::date + ${PAST_HOUR}::time) at time zone ${tz} as at) t
+      returning id`;
+    await tx`
+      insert into session_people (session_id, user_id, plan_id, joined_at, finished_at)
+      select id, ${me.id}, ${planId}, started_at, ended_at from sessions where id = ${id}`;
+    return id;
+  }) as Promise<number>;
+}
+
+export type MovedSets = {
+  to: ExerciseView;
+  moved: { id: number; date: string; from: string }[];
+  /** How many now have their load counted per hand where it wasn't, or the other way round. */
+  reread: number;
+};
+
+/**
+ * Re-points sets of `me`'s at another exercise: the set was logged under the
+ * wrong name. Its session, order, time and numbers stay as they are, which a
+ * new log and a delete would lose. It takes the new exercise's kind and its
+ * way of counting the load, like any set logged there. All or nothing.
+ */
+export async function moveSets(me: User, setIds: number[], exerciseId: number): Promise<MovedSets> {
+  const ids = [...new Set(setIds)];
+  const to = (await listExercises()).find((e) => e.id === exerciseId);
+  if (!to) throw new Error("That exercise isn't in the list.");
+  return sql.begin(async (tx) => {
+    const rows = await tx<(SetRow & { from: string })[]>`
+      select t.*, to_char(s.date, 'YYYY-MM-DD') as date, x.name as from
+      from sets t join sessions s on s.id = t.session_id join exercises x on x.id = t.exercise_id
+      where t.id = any(${ids}) and t.user_id = ${me.id} order by t.logged_at, t.id for update of t`;
+    const missing = ids.filter((id) => !rows.some((r) => r.id === id));
+    if (missing.length) throw new Error(`${missing.map((id) => `Set ${id}`).join(", ")} ${missing.length === 1 ? "isn't a set" : "aren't sets"} of ${me.displayName}'s. Nothing was moved.`);
+    const same = rows.filter((r) => r.exercise_id === to.id);
+    if (same.length) throw new Error(`${same.map((r) => `Set ${r.id}`).join(", ")} ${same.length === 1 ? "is" : "are"} already ${to.name}. Nothing was moved.`);
+    const field = ({ load_reps: "reps", time: "seconds", distance: "meters", rounds: "rounds" } as const)[to.kind];
+    const short = rows.filter((r) => r[field] === null);
+    if (short.length) {
+      throw new Error(`${to.name} is measured in ${field}, and ${short.map((r) => `set ${r.id}`).join(", ")} ${short.length === 1 ? "has" : "have"} none. Nothing was moved.`);
+    }
+    await tx`update sets set exercise_id = ${to.id}, kind = ${to.kind}, per_hand = ${to.perHand} where id = any(${ids}) and user_id = ${me.id}`;
+    return {
+      to,
+      moved: rows.map((r) => ({ id: r.id, date: r.date, from: r.from })),
+      reread: rows.filter((r) => r.load_kg !== null && r.per_hand !== to.perHand).length,
+    };
+  }) as Promise<MovedSets>;
 }
 
 const SetPatch = SetInput.omit({ exerciseId: true }).partial();
@@ -459,7 +616,7 @@ export async function createExercise(me: User, raw: unknown): Promise<ExerciseVi
   if (same) return same;
   const [{ id }] = await sql<{ id: number }[]>`
     insert into exercises (name, kind, equipment, created_by) values (${p.name}, ${p.kind}, ${p.equipment}, ${me.id}) returning id`;
-  return { id, name: p.name, aliases: [], kind: p.kind, equipment: p.equipment, perHand: p.equipment === "dumbbell" || p.equipment === "kettlebell" };
+  return { id, name: p.name, aliases: [], kind: p.kind, equipment: p.equipment, perHand: countsPerHand(p.equipment, null) };
 }
 
 /** Every set of one exercise for one person, newest session first, for reading progress over time. */
@@ -487,6 +644,8 @@ export type RoutineCard = {
   date: string | null;
   /** What the rotation, or today's dated plan, says to do now. */
   next: boolean;
+  /** False for a routine kept outside the rotation. */
+  inRotation: boolean;
   /** The last day it was trained. */
   lastDone: string | null;
   blocks: { label: string | null; kind: string; exercises: RoutineLine[] }[];
@@ -541,7 +700,7 @@ export async function getWorkouts(me: User, today: string): Promise<WorkoutsView
             and exists (select 1 from sets t where t.session_id = sp.session_id and t.user_id = sp.user_id)
           group by sp.plan_id`
       : Promise.resolve([] as { plan_id: number; date: string }[]),
-    sql<{ id: number; date: string; ended_at: Date | null; plan_name: string | null; rating: number | null; note: string | null }[]>`
+    sql<PastRow[]>`
       select s.id, to_char(s.date, 'YYYY-MM-DD') as date, s.ended_at, p.name as plan_name, sp.rating, sp.note
       from session_people sp join sessions s on s.id = sp.session_id left join plans p on p.id = sp.plan_id
       where sp.user_id = ${me.id}
@@ -555,6 +714,7 @@ export async function getWorkouts(me: User, today: string): Promise<WorkoutsView
     notes: p.notes,
     date: p.date,
     next: routines.dated ? p.date !== null : p.name === routines.next,
+    inRotation: p.inRotation,
     lastDone: lastDone.find((d) => d.plan_id === p.id)?.date ?? null,
     blocks: p.blocks.map((b) => ({
       label: b.label,
@@ -567,15 +727,21 @@ export async function getWorkouts(me: User, today: string): Promise<WorkoutsView
     })),
   }));
 
+  return { workout, routines: cards, history: await pastSessions(me, sessions, exercises) };
+}
+
+type PastRow = { id: number; date: string; ended_at: Date | null; plan_name: string | null; rating: number | null; note: string | null };
+
+/** Sessions as history shows them: one person's sets, by exercise in the order each was first done. */
+async function pastSessions(me: User, sessions: PastRow[], exercises: ExerciseView[]): Promise<PastSession[]> {
   const sets = sessions.length
     ? await sql<SetRow[]>`
         select t.*, to_char(s.date, 'YYYY-MM-DD') as date from sets t join sessions s on s.id = t.session_id
         where t.user_id = ${me.id} and t.session_id = any(${sessions.map((x) => x.id)}) order by t.set_order, t.id`
     : [];
   const byId = new Map(exercises.map((e) => [e.id, e]));
-  const history: PastSession[] = sessions.map((x) => {
+  return sessions.map((x) => {
     const mine = sets.filter((t) => t.session_id === x.id);
-    // In the order each exercise was first done.
     const order = [...new Set(mine.map((t) => t.exercise_id))];
     return {
       id: x.id,
@@ -590,6 +756,13 @@ export async function getWorkouts(me: User, today: string): Promise<WorkoutsView
       }),
     };
   });
+}
 
-  return { workout, routines: cards, history };
+/** One session of `me`'s as history shows it, sets or none: what a workout entered after the fact is answered with. */
+export async function getSession(me: User, id: number): Promise<PastSession | null> {
+  const rows = await sql<PastRow[]>`
+    select s.id, to_char(s.date, 'YYYY-MM-DD') as date, s.ended_at, p.name as plan_name, sp.rating, sp.note
+    from session_people sp join sessions s on s.id = sp.session_id left join plans p on p.id = sp.plan_id
+    where sp.user_id = ${me.id} and s.id = ${id}`;
+  return (await pastSessions(me, rows, await listExercises()))[0] ?? null;
 }

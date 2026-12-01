@@ -35,7 +35,8 @@ export function NextCard() {
   const session = workout?.session;
   const inIt = Boolean(session?.open && !session.finished);
   const unweighed = day.weight.kg === null;
-  const next = workout?.choices[0];
+  // Never a routine kept outside the rotation: those are started from Workouts, by name.
+  const next = workout?.choices.find((c) => c.next);
 
   const card = (label: string, title: string, detail: string | null, action: React.ReactNode) => (
     <section aria-label={label} className="flex items-center gap-3 rounded-2xl border border-hairline-strong bg-ground-raised px-4 py-3.5">

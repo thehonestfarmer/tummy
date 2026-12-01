@@ -162,21 +162,34 @@ Every workout tool takes `whose: "me" | "partner"`, default `me`: either person 
 
 | Tool | Does |
 |---|---|
-| `push_routine` | Create or replace one of a user's routines by name (the caller's or their partner's), with its place in the rotation, using the structure in `healthspec.md` §7.1 (blocks, exercises, prescription text, rep ranges, target RIR, start loads, load steps). |
+| `push_routine` | Create or replace one of a user's routines by name (the caller's or their partner's), with its place in the rotation, using the structure in `healthspec.md` §7.1 (blocks, exercises, prescription text, rep ranges, target RIR, start loads, load steps). `in_rotation: false` keeps it out of the rotation; left out, a new routine is in and a replaced one keeps what it had. |
+| `set_routine_rotation` | `name`, `in_rotation`: puts a routine in or out of the rotation without re-sending it. Out, it can still be started by name but is never next, and doing it doesn't move the rotation on (conditioning, a deload, a one-off). *(Built 2026-12-01.)* |
 | `push_session_plan` | Create or replace a dated plan for a user and one day, in the same structure. It overrides the rotation that day and may name the routine it stands in for. |
-| `list_routines` | A user's routines in rotation order, and which is next. |
-| `list_exercises` | The shared exercise list with aliases and equipment, to be read before writing a plan. |
-| `remove_routine` | Takes a routine out of the rotation; its logged sets stay. |
+| `list_routines` | A user's routines in rotation order (`rotation`), which is next, and those kept out of it (`out_of_rotation`), which are never next. |
+| `list_exercises` | The shared exercise list with aliases, equipment and whether the load is per hand, to be read before writing a plan. |
+| `update_exercise` | Corrects an exercise by name: `equipment`, `kind`, `per_hand` (true, false, or null for the equipment's answer) and `aliases` (the whole list). Allowed when the exercise has sets: equipment and per hand change how a load is read, so the sets already logged are brought along (their `per_hand` is rewritten, their numbers never), and the result says in words how many are now read differently. A changed `kind` does not convert old sets. *(Built 2026-12-01.)* |
+| `remove_routine` | Removes a routine for good; its logged sets stay. |
 | `get_workout` | The caller's open session, or today's, with planned and logged sets, last time's sets and the load the app suggests. *(Built; replaces `get_session`.)* |
-| `start_workout` | Starts a session, or joins the open one, with a named routine, the default choice, or no plan. |
-| `log_sets` *(as built)* | One exercise by name and a list of structured sets (load, reps, RIR, warm-up, or seconds, meters, rounds), logged into the open session. Free text parsed on the server comes with voice logging. |
+| `start_workout` | Starts a session, or joins the open one, with a named routine, the default choice (today's dated plan, else the rotation's next; never a routine out of the rotation), or no plan. With `date` (an earlier day, see *Past workouts* below) it makes a finished session on that day instead and returns its `session_id`. |
+| `log_sets` *(as built)* | One exercise by name and a list of structured sets (load, reps, RIR, warm-up, or seconds, meters, rounds), logged into the open session; or, with `session_id` or `date`, into a finished one (*Past workouts*). The whole list is checked before any of it is written. Free text parsed on the server comes with voice logging. |
 | `log_sets` (planned) | Free text ("press 7.5 for 12, 12, 10, 9", "bag EMOM, 8 out of 10") parsed on the server against the session plan. Works live or after the session. |
 | `edit_set` / `delete_set` | Any set. |
+| `move_sets` | `set_ids`, `to_exercise`: re-points sets logged under the wrong exercise. Each keeps its session, order, time and numbers, and takes the new exercise's kind and way of counting load; the result says if that changes how any load is read. All or none: refused if a set isn't that person's, is already there, or lacks the number the new exercise is measured in. *(Built 2026-12-01.)* |
 | `finish_workout` | Session rating out of 10 and an optional note. |
-| `get_exercise_history` | Sets for one exercise over a date range. |
+| `get_exercise_history` | Sets for one exercise over a date range, each with its `set_id`. |
 | `log_run` | One run, read off a Strava screenshot by the chat's own model: `whose`, date, distance, moving time, and Strava's calories if printed (estimated from weight and distance if not). Adds 65% of the calories to that day's target and returns it. A repeat of the same run changes nothing. *(Built.)* |
 | `list_runs` | A person's runs, newest first. *(Built.)* |
 | `delete_run` | Removes a run and takes its calories back off the target. *(Built.)* |
+
+**Past workouts** *(built 2026-12-01; before it a workout told the day after could only become a note, and its sets were missing from history and progression).*
+
+- `start_workout` with `date` (YYYY-MM-DD, the person's own calendar day) and `plan` or `no_plan: true` makes a session on that day. Nothing is assumed for a day gone by: without a plan or `no_plan` the call is refused and lists the routines. It answers with `session_id`.
+- `log_sets` with that `session_id` adds an exercise's sets to it. `log_sets` with `date` and no session makes a no-plan session on that day and logs into it, answering with its `session_id` for the calls that follow. `session_id` and `date` together are refused.
+- **The window:** today or up to 14 days back, never ahead. `date` equal to today is the ordinary live path.
+- **One session per person per past date.** A `date` on which that person already has a session is refused, and the refusal names the session's id, its plan and how many sets it holds. Sending `session_id` is the explicit way to add to it, so a workout told twice, or a retried call, does not become two sessions. `session_id` also adds to a session finished earlier today; an open session is refused (log into it the usual way).
+- **Never in progress.** The session is created already finished (`ended_at` and the person's `finished_at` set), so it is not the open session: Home shows no "Training now", the partner is offered nothing to join, and a session open today is left exactly as it was.
+- **Timestamps on its date.** The session starts at 12:00 on that date in the caller's time zone; each set is stamped two minutes after that person's last set there, in the order given, and the session ends with its last set. History, "last time", progression and the rotation all order by these times, so the session counts where it happened, not when it was typed. Naming the routine is what moves the rotation on.
+- Both tools' descriptions say this in capitals, since the description is all the assistant sees; the results repeat the `session_id` and the next step.
 
 ---
 

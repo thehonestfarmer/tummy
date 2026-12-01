@@ -504,6 +504,7 @@ It sits under the weight trend (§6.2): the number, what it is made of, and a do
 
 - Plans are written in Claude and **pushed to the app through MCP** (`mcpspec.md`). Nothing in the app builds or edits one.
 - A **routine** is a plan with no date: "Upper A", "Upper B", "Lower A", "Lower B". Each of us has our own set, in an order, which is the rotation. Pushed once and used until Claude replaces it.
+- A routine can be kept **out of the rotation** (added 2026-12-01: kettlebell conditioning was being offered after Lower A; also a deload, a one-off). It is listed after the others, marked "not in rotation", and can be started like any routine, but it is never the one offered as next, on Home, in the start question or from Claude, and doing it leaves the rotation where it was. Set from Claude (`in_rotation` on `push_routine`, or `set_routine_rotation`); stored as `plans.in_rotation`, true unless said otherwise.
 - A **dated plan** is a plan for one day. It wins over the rotation on that day (a deload, a swap for a sore back) and is gone the day after. It can name the routine it stands in for, so the rotation moves on as if that routine had been done.
 - Either kind has: user, name, notes, and ordered **blocks**. Each block has a label and a kind (`straight`, `superset`, `emom`, `intervals`, `finisher`, or `other`), and holds ordered exercises, each with its prescription text, target sets, rep range, target RIR, start load and load step (§7.5).
 - The original prescription text is stored on every exercise so nothing gets lost in structuring.
@@ -516,6 +517,9 @@ It sits under the weight trend (§6.2): the number, what it is made of, and a do
 - The list is shared. History is per person.
 - A pushed plan that names an exercise the list doesn't have saves nothing: the unknown names come back with the exercises they might have meant, and the plan is sent again with the existing names or, after the person's yes, with the new ones created.
 - Each exercise has its equipment (`barbell`, `dumbbell`, `kettlebell`, `machine`, `bodyweight`, `other`), which decides how its load is counted (§7.5).
+- An exercise can say for itself whether its load is per hand (`exercises.per_hand`, added 2026-12-01; null means "as the equipment says"): a goblet squat or a two-handed swing uses one bell.
+- An exercise filed wrongly is corrected from Claude with `update_exercise`: equipment, kind, per hand, aliases. It is allowed on an exercise that already has sets, because that is when a mislabel is noticed. The sets already logged are then read the new way (their per-hand flag is rewritten; their numbers are not), and Claude is told how many so it can say so.
+- A set logged under the wrong exercise is moved, not re-logged: `move_sets` re-points it and keeps its session, order and time.
 
 ### 7.3 Set kinds
 
@@ -528,7 +532,7 @@ The model decides what kind a set is; the database stores one of a fixed set:
 | `distance` | meters, optional load_kg (carries) |
 | `rounds` | rounds completed, rating out of 10 (EMOMs, bag rounds, myo-rep clusters if needed) |
 
-**Dumbbell and kettlebell loads are stored per hand**, with `per_hand = true`. Barbell and machine loads are total.
+**Dumbbell and kettlebell loads are stored per hand**, with `per_hand = true`, unless the exercise says otherwise (§7.2). Barbell and machine loads are total.
 
 Every set also stores: user, exercise, session, set order, a `warmup` flag, `source` (`touch`, `voice`, `mcp`), `client`, the **raw transcript** or input text, and `logged_at`. Sets are editable and deletable.
 
@@ -567,6 +571,8 @@ One more tap starts it. On a rest day the button simply sits there; nothing coun
 **6. Finishing.** **Finish** asks for a rating out of 10 and an optional note, then shows the session: every exercise with its sets, and which loads go up next time. Leaving workout mode without finishing returns to Home with the session still open and the button reading **Back to workout**. The session closes when everyone in it has finished. One left untouched for three hours is closed by the next request that looks at it, so a forgotten Finish never blocks tomorrow.
 
 **7. Afterwards.** Home shows a quiet line in place of the button, "Trained · Upper B", and the same for your partner under their day. Tapping either opens that session: yours with every set editable, theirs read-only.
+
+**8. A workout told afterwards** (added 2026-12-01). From Claude, a workout from an earlier day becomes a real session on that day (`mcpspec.md`, *Past workouts*): today or up to 14 days back, never ahead. It is created already finished, at midday on its own date with its sets a couple of minutes apart in the order given, so it is never "in progress", never something to join, and never touches a session open today. Because everything here is derived from when a session was, it counts in history, in "last time", in progression and in the rotation exactly as if it had been logged in the gym. A past date takes one session per person: a second is refused unless the call names the existing session to add to. There is no screen for this; it is said in a chat.
 
 **Storage.**
 - `plans` (user, name, notes, date or null, position in the rotation, the routine a dated plan stands in for), `plan_blocks`, `plan_exercises`.
@@ -744,7 +750,7 @@ The same conversation can happen in two places: in Claude or ChatGPT through the
 3. **Scan and eat in one flow; shared by default.** *(Built: camera straight from Add food, confirm in place, amounts in servings, the two-person amount step, who-ate-it parsing with the Split / Only me question.)* Single-item scan that confirms in place and logs. The two-person amount step with per-person grams and pieces; who-ate-it parsing for voice.
 4. **Eating out.** Places and dishes, published values, the photo and description estimates as ranges, ranges carried through totals and the macro display.
 5. **Chat inside the app.** One tool list shared with the MCP server; the chat sheet; planning from the fridge.
-6. **Training.** In four slices, each usable in the gym: (a) exercises, routines and dated plans pushed from Claude, and reading them back *(built 2026-11-15: every training table, and `list_exercises`, `list_routines`, `push_routine`, `push_session_plan` and `remove_routine` over MCP; no screens yet)*; (b) a solo session by touch: Start workout, workout mode, progression, finish, the Trained line *(built 2026-11-15, with joining an open session but no push or prompt yet; and over MCP `get_workout`, `start_workout`, `log_sets` with structured sets, `edit_set`, `delete_set`, `finish_workout` and `get_exercise_history`. Workout mode re-reads itself every 8 seconds, so sets logged from a chat appear on the phone. Later the same day: the Workouts screen with routines and history, and the Bear / Bunny switch, §8)*; (c) web push and joining; (d) sets by voice and chat. Writing routines in the app is not planned yet: they come from a chat.
+6. **Training.** In four slices, each usable in the gym: (a) exercises, routines and dated plans pushed from Claude, and reading them back *(built 2026-11-15: every training table, and `list_exercises`, `list_routines`, `push_routine`, `push_session_plan` and `remove_routine` over MCP; no screens yet; 2026-12-01: `update_exercise`, routines out of the rotation and `set_routine_rotation`)*; (b) a solo session by touch: Start workout, workout mode, progression, finish, the Trained line *(built 2026-11-15, with joining an open session but no push or prompt yet; and over MCP `get_workout`, `start_workout`, `log_sets` with structured sets, `edit_set`, `delete_set`, `finish_workout` and `get_exercise_history`; 2026-12-01: a past workout through `date` and `session_id` on `start_workout` and `log_sets` (§7.4.8), and `move_sets`. Workout mode re-reads itself every 8 seconds, so sets logged from a chat appear on the phone. Later the same day: the Workouts screen with routines and history, and the Bear / Bunny switch, §8)*; (c) web push and joining; (d) sets by voice and chat. Writing routines in the app is not planned yet: they come from a chat.
 7. **Later:** weigh-ins and the trend *(weigh-ins built 2026-11-15, §6.2)*, adaptive expenditure and proposals (§6), Trends, runs from Strava.
 
 **Ship points:** each of steps 1 to 5 is usable on its own. Step 1 changes how the app feels without changing what it stores.
@@ -834,7 +840,8 @@ Starting maintenance is taken from the Oct 7 estimates: about **2,575 kcal** for
 | Ways to add food | From the fridge, by voice, by scanning, by chat |
 | Chat | In the app and in Claude or ChatGPT, through one tool list and the same state. In-app costs API credits; the connector is free. |
 | Workouts | Lifting only. Done together: one starts, the other is prompted (push, and 30 seconds in-app) and can join while the session is open. A phone shows one person's workout at a time, its owner's by default; either can run the other's. |
-| Plans | Reusable routines in a rotation, pushed from Claude; a dated plan overrides the rotation for one day. A session can also start with no plan, and any session can take extra exercises. |
+| Plans | Reusable routines in a rotation, pushed from Claude; a dated plan overrides the rotation for one day. A routine can be kept out of the rotation: startable, never offered as next. A session can also start with no plan, and any session can take extra exercises. |
+| Past workouts | From a chat only: a finished session on its own date, up to 14 days back, one per person per date unless the existing session is named. |
 | Progression | The app suggests the load by double progression, derived from logged sets; it never suggests going down. Deloads come from Claude. Warm-up sets are logged but don't count. RIR is optional, recorded after the set, and gates nothing. Steps: 2.5 kg barbell, 1.25 kg weighted calisthenics, 2.5 kg per hand dumbbells. |
 | Set logging | Voice, chat or touch, matched to an exercise in a plan that exists beforehand |
 | Push | Web push, for the workout invitation only |
