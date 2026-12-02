@@ -703,7 +703,13 @@ export function Workout({ initial }: { initial: WorkoutView }) {
       ) : null}
     </div>
   );
-  const side = "h-12 rounded-xl border border-hairline-strong text-[0.9rem] text-ink disabled:border-hairline disabled:text-ink-faint";
+  const side = "flex h-12 items-center justify-center gap-2 rounded-xl border border-hairline-strong text-[0.95rem] text-ink disabled:border-hairline disabled:text-ink-faint";
+  // The foot row speaks in pictures: a list (still to come), a tick (done), a plus (add), a flag (finish).
+  const icon = (shape: React.ReactNode) => (
+    <svg viewBox="0 0 24 24" className="h-[22px] w-[22px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      {shape}
+    </svg>
+  );
   const blockOf = (ex: WorkoutExercise) =>
     ex.block ? [ex.block.label, ex.block.kind === "straight" ? null : ex.block.kind].filter(Boolean).join(" · ") : "Added today";
 
@@ -788,17 +794,24 @@ export function Workout({ initial }: { initial: WorkoutView }) {
         // Everything else about the session is one tap away, in a row that stays at the foot of the
         // screen, so the exercise in hand is never scrolled away from and neither are these.
         <div className="sticky z-10 -mx-5 mt-3 grid grid-cols-4 gap-1.5 border-t border-hairline bg-ground/95 px-5 py-2.5 backdrop-blur-sm" style={{ bottom: "var(--bottom-chrome)" }}>
-          <button onClick={() => setList("todo")} disabled={!toCome.length} className={side}>
-            To come <span className="tabular-nums text-ink-dim">{toCome.length}</span>
+          <button onClick={() => setList("todo")} disabled={!toCome.length} aria-label={`Still to come: ${toCome.length}`} className={side}>
+            {icon(<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />)}
+            <span className="tabular-nums">{toCome.length}</span>
           </button>
-          <button onClick={() => setList("done")} disabled={!loggedToday.length} className={side}>
-            Done <span className="tabular-nums text-ink-dim">{loggedToday.length}</span>
+          <button onClick={() => setList("done")} disabled={!loggedToday.length} aria-label={`Done: ${loggedToday.length}`} className={side}>
+            {icon(
+              <>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M8 12.5l3 3 5-6" />
+              </>,
+            )}
+            <span className="tabular-nums">{loggedToday.length}</span>
           </button>
-          <button onClick={() => setAdding(true)} className={side}>
-            Add
+          <button onClick={() => setAdding(true)} aria-label="Add an exercise" className={side}>
+            {icon(<path d="M12 5v14M5 12h14" />)}
           </button>
-          <button onClick={() => setFinishing(true)} className={`${side} bg-ground-raised font-semibold`}>
-            Finish
+          <button onClick={() => setFinishing(true)} aria-label="Finish workout" className={`${side} bg-ground-raised`}>
+            {icon(<path d="M5 21V4M5 4h11l-2 4 2 4H5" />)}
           </button>
         </div>
       ) : (
