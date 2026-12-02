@@ -533,9 +533,10 @@ const lastLine = (ex: WorkoutExercise) => {
  * your partner's when you are logging for them. The clock on top is how
  * long the session has run. Under it comes the exercise to do now, large,
  * with today's suggested load, last time's sets, the rest since the last
- * set and one button that logs the set as it stands; then what has been
- * logged, newest first, then what is still to come. Finish is at the very
- * bottom, away from both clocks.
+ * set and one button that logs the set as it stands. That is the whole
+ * page: what is still to come and what is done are each a sheet behind a
+ * button in a row that stays at the foot of the screen, beside Add and
+ * Finish, so nothing has to be scrolled to while you train.
  * It re-reads itself every few seconds, so a set logged from a chat shows up
  * here without a reload.
  */
@@ -550,6 +551,8 @@ export function Workout({ initial }: { initial: WorkoutView }) {
   const [editing, setEditing] = useState<{ set: SetView; ex: ExerciseView } | null>(null);
   const [adding, setAdding] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  // The two lists kept off the page while training, each opened by its own button.
+  const [list, setList] = useState<"todo" | "done" | null>(null);
 
   // Exercises added but not yet done live only on this phone (§7.4), so keep them across a reload.
   useEffect(() => {
@@ -648,7 +651,20 @@ export function Workout({ initial }: { initial: WorkoutView }) {
         ) : (
           <p className="pt-0.5 text-[0.9rem] text-ink-faint">First time logging this.</p>
         )}
-        <SetChips ex={ex} onEdit={(set) => setEditing({ set, ex: ex.exercise })} />
+        {/* Today's sets, and the rest clock beside them: one line, so the card stays short. */}
+        <div className="flex items-end gap-3">
+          <div className="min-w-0 flex-1">
+            <SetChips ex={ex} onEdit={(set) => setEditing({ set, ex: ex.exercise })} />
+          </div>
+          {session.lastSetAt ? (
+            <p className="shrink-0 pt-2.5 text-[0.85rem] text-ink-dim">
+              <span className="pr-1.5 text-[1.5rem] leading-none font-bold text-ink">
+                <Since at={session.lastSetAt} />
+              </span>
+              rest
+            </p>
+          ) : null}
+        </div>
         {latest && latest.kind === "load_reps" && !latest.warmup && latest.rir === null ? (
           <div className="flex items-center gap-1.5 pt-3">
             <span className="pr-1 text-[0.85rem] text-ink-dim">Reps left?</span>
@@ -660,21 +676,20 @@ export function Workout({ initial }: { initial: WorkoutView }) {
           </div>
         ) : null}
         {ex.goesUpTo !== null ? <p className="pt-2.5 text-[0.9rem] text-ink-dim">Top of the range on every set: {loadText(ex.goesUpTo, ex.exercise)} next time.</p> : null}
-        {session.lastSetAt ? (
-        <p className="pt-3 text-[0.9rem] text-ink-dim">
-          <span className="pr-1.5 text-[1.5rem] font-bold text-ink">
-            <Since at={session.lastSetAt} />
-          </span>
-          resting
-        </p>
-      ) : null}
       <LogPanel key={`${ex.exercise.id}-${ex.sets.length}`} ex={ex} url={url} onLogged={logged} />
       </div>
     );
   };
   const row = (ex: WorkoutExercise) => (
     <div className="rounded-xl border border-hairline px-3.5 py-3">
-      <button disabled={!live} onClick={() => setPinned(ex.exercise.id)} className="flex w-full items-baseline gap-2 text-left">
+      <button
+        disabled={!live}
+        onClick={() => {
+          setPinned(ex.exercise.id);
+          setList(null);
+        }}
+        className="flex w-full items-baseline gap-2 text-left"
+      >
         <span className={`min-w-0 flex-1 truncate text-[1.02rem] ${done(ex) ? "text-ink-dim" : "text-ink"}`}>{ex.exercise.name}</span>
         <span className="shrink-0 text-[0.9rem] tabular-nums text-ink-dim">
           {working(ex)}
@@ -688,12 +703,13 @@ export function Workout({ initial }: { initial: WorkoutView }) {
       ) : null}
     </div>
   );
+  const side = "h-12 rounded-xl border border-hairline-strong text-[0.9rem] text-ink disabled:border-hairline disabled:text-ink-faint";
   const blockOf = (ex: WorkoutExercise) =>
     ex.block ? [ex.block.label, ex.block.kind === "straight" ? null : ex.block.kind].filter(Boolean).join(" · ") : "Added today";
 
 
   return (
-    <div className="px-5 pt-3 pb-8">
+    <div className={`px-5 pt-3 ${live ? "" : "pb-8"}`}>
       <div className="flex items-center justify-between pb-3">
         <WhoSwitch slug={data.who.slug} path="/workout" />
         <Link href={`/workouts${query}`} className="text-[0.9rem] text-ink-dim underline decoration-hairline-strong underline-offset-4">
@@ -750,17 +766,7 @@ export function Workout({ initial }: { initial: WorkoutView }) {
       ) : null}
 
       {live ? (
-        <div className="flex flex-col gap-2 pt-4">
-          {active ? card(active) : null}
-          {loggedToday.length ? <p className="pt-3 pb-1 text-[0.8rem] text-ink-faint">Logged today · newest first</p> : null}
-          {loggedToday.map((ex) => (
-            <div key={ex.exercise.id}>{row(ex)}</div>
-          ))}
-          {toCome.length ? <p className="pt-3 pb-1 text-[0.8rem] text-ink-faint">Still to come</p> : null}
-          {toCome.map((ex) => (
-            <div key={ex.exercise.id}>{row(ex)}</div>
-          ))}
-        </div>
+        <div className="pt-4">{active ? card(active) : null}</div>
       ) : (
         <ul className="flex flex-col gap-2 pt-4">
           {session.exercises.map((ex, i) => {
@@ -779,14 +785,22 @@ export function Workout({ initial }: { initial: WorkoutView }) {
       {live && !session.exercises.length ? <p className="pt-2 text-[0.95rem] leading-relaxed text-ink-dim">No plan today. Add the first exercise.</p> : null}
 
       {live ? (
-        <>
-          <button onClick={() => setAdding(true)} className="mt-4 h-12 w-full rounded-xl border border-hairline-strong text-[1rem] text-ink">
-            Add an exercise
+        // Everything else about the session is one tap away, in a row that stays at the foot of the
+        // screen, so the exercise in hand is never scrolled away from and neither are these.
+        <div className="sticky z-10 -mx-5 mt-3 grid grid-cols-4 gap-1.5 border-t border-hairline bg-ground/95 px-5 py-2.5 backdrop-blur-sm" style={{ bottom: "var(--bottom-chrome)" }}>
+          <button onClick={() => setList("todo")} disabled={!toCome.length} className={side}>
+            To come <span className="tabular-nums text-ink-dim">{toCome.length}</span>
           </button>
-          <button onClick={() => setFinishing(true)} className="mt-8 h-14 w-full rounded-xl border border-hairline-strong bg-ground-raised text-[1.05rem] font-semibold text-ink">
-            Finish workout
+          <button onClick={() => setList("done")} disabled={!loggedToday.length} className={side}>
+            Done <span className="tabular-nums text-ink-dim">{loggedToday.length}</span>
           </button>
-        </>
+          <button onClick={() => setAdding(true)} className={side}>
+            Add
+          </button>
+          <button onClick={() => setFinishing(true)} className={`${side} bg-ground-raised font-semibold`}>
+            Finish
+          </button>
+        </div>
       ) : (
         <div className="mt-5 flex gap-2">
           <Link href={`/workouts${query}`} className="flex h-12 flex-1 items-center justify-center rounded-xl border border-hairline-strong text-[1rem] text-ink">
@@ -798,6 +812,19 @@ export function Workout({ initial }: { initial: WorkoutView }) {
         </div>
       )}
 
+      {live && list ? (
+        <Sheet onClose={() => setList(null)}>
+          <p className="text-[1.1rem]">{list === "todo" ? "Still to come" : "Done so far"}</p>
+          <p className="pb-3 text-[0.85rem] text-ink-dim">
+            {list === "todo" ? "Tap one to do it now." : "Newest first. Tap a set to correct it, or a name to do more of it."}
+          </p>
+          <div className="flex flex-col gap-2">
+            {(list === "todo" ? toCome : loggedToday).map((ex) => (
+              <div key={ex.exercise.id}>{row(ex)}</div>
+            ))}
+          </div>
+        </Sheet>
+      ) : null}
       {editing ? (
         <SetSheet
           key={editing.set.id}
