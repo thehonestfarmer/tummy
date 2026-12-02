@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PrivyProvider, useLoginWithOAuth, usePrivy } from "@privy-io/react-auth";
+import { DOOR_BUTTON, SignInSteps, backFromGoogle, type Step } from "./SignInSteps";
 
 /**
  * Privy's sign-in, in the two places it shows: the front door ("enter") and
@@ -17,13 +18,19 @@ import { PrivyProvider, useLoginWithOAuth, usePrivy } from "@privy-io/react-auth
 function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | null }) {
   const router = useRouter();
   const { ready, authenticated, getAccessToken, logout } = usePrivy();
-  const [busy, setBusy] = useState(false);
+  // Null when nothing is under way. Back from Google, the page opens already on the second step.
+  const [step, setStep] = useState<Step | null>(() => (backFromGoogle() ? "privy" : null));
   const [problem, setProblem] = useState("");
   const [mine, setMine] = useState(wallet);
 
+  function failed(message: string) {
+    setProblem(message);
+    setStep(null);
+  }
+
   async function exchange(tries = 0): Promise<void> {
-    setBusy(true);
     setProblem("");
+    if (tries === 0) setStep("account");
     try {
       const token = await getAccessToken();
       if (!token) throw new Error("That sign-in has expired. Try again.");
@@ -34,46 +41,61 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
         if (res.status === 403) await logout().catch(() => {});
         throw new Error(json.error ?? "That didn't work.");
       }
-      // The wallet is made a moment after the sign-in: look again for it, a few times, before moving on.
-      if (!json.wallet && tries < 3) {
-        await new Promise((r) => setTimeout(r, 2000));
+      // Only the very first sign-in waits here: Privy makes the wallet a moment after it. You are
+      // already signed in by now, so after a few looks it goes on without one and finds it next time.
+      if (!json.wallet && tries < 5) {
+        setStep("wallet");
+        await new Promise((r) => setTimeout(r, 1000));
         return exchange(tries + 1);
       }
       setMine(json.wallet ?? null);
       if (mode === "enter") {
+        setStep("opening");
         router.replace("/");
         router.refresh();
         return;
       }
+      setStep(null);
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : "That didn't work.");
+      failed(err instanceof Error ? err.message : "That didn't work.");
     }
-    setBusy(false);
   }
 
   // Fires on this page once Google has sent the browser back and Privy has finished. A sign-in
   // Privy merely restored on load is not one you just asked for, and is left alone.
-  const { initOAuth, loading } = useLoginWithOAuth({
+  const { initOAuth } = useLoginWithOAuth({
     onComplete: ({ wasAlreadyAuthenticated }) => {
       if (!wasAlreadyAuthenticated) void exchange();
     },
-    onError: () => setProblem("Google sign-in didn't finish. Try again."),
+    onError: () => failed("Google sign-in didn't finish. Try again."),
   });
-  const waiting = busy || loading;
+  const waiting = step !== null;
+
+  // Back from Google with an answer Privy never settles: say so, and offer the button again.
+  useEffect(() => {
+    if (step !== "privy") return;
+    const t = setTimeout(() => failed("Google sign-in didn't finish. Try again."), 25_000);
+    return () => clearTimeout(t);
+  }, [step]);
 
   function go() {
     if (waiting || !ready) return;
     if (authenticated) return void exchange();
     setProblem("");
-    void initOAuth({ provider: "google" }).catch(() => setProblem("Google sign-in didn't start. Try again."));
+    setStep("google");
+    void initOAuth({ provider: "google" }).catch(() => failed("Google sign-in didn't start. Try again."));
   }
 
   if (mode === "enter") {
     return (
       <div className="flex w-full max-w-[17rem] flex-col items-center">
-        <button onClick={go} disabled={!ready || waiting} className="h-12 w-full rounded-xl bg-ink text-[1rem] font-bold text-ground disabled:opacity-50">
-          {waiting ? "…" : "Continue with Google"}
-        </button>
+        {step === null ? (
+          <button onClick={go} disabled={!ready} className={DOOR_BUTTON}>
+            Continue with Google
+          </button>
+        ) : (
+          <SignInSteps step={step} />
+        )}
         <p className="min-h-10 pt-3 text-center text-[0.85rem] leading-snug text-ink-dim">{problem}</p>
       </div>
     );

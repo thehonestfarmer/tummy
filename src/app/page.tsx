@@ -3,7 +3,7 @@ import { getUser } from "@/lib/auth";
 import { sessionToolsEnabled } from "@/lib/devtools";
 import { privyAppId } from "@/lib/privy";
 import { DevEnter } from "@/components/DevSessionBar";
-import { PrivyDoor } from "@/components/PrivyDoor";
+import { PrivyFrontDoor } from "@/components/PrivyDoor";
 import { TummyMark } from "@/components/TummyMark";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +21,7 @@ export default async function EnterPage() {
       <div role="img" aria-label="Tummy" className="pb-12">
         <TummyMark className="h-16 w-[4.5rem]" />
       </div>
-      {appId ? <PrivyDoor appId={appId} mode="enter" /> : <p className="text-[0.9rem] text-ink-dim">Sign-in isn&apos;t set up on this server.</p>}
+      {appId ? <PrivyFrontDoor appId={appId} mode="enter" /> : <p className="text-[0.9rem] text-ink-dim">Sign-in isn&apos;t set up on this server.</p>}
       {sessionToolsEnabled() ? <DevEnter /> : null}
     </div>
   );
