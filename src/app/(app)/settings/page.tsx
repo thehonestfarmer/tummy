@@ -35,7 +35,7 @@ export default async function SettingsPage() {
           Signed in as{" "}
           <span style={{ color: user.slug === "bunny" ? "var(--bunny)" : "var(--bear)" }}>{user.displayName}</span>
         </p>
-        <SignOutButton />
+        {appId ? null : <SignOutButton />}
       </section>
       {appId ? <PrivyDoor appId={appId} mode="wallet" wallet={await walletOf(user)} /> : null}
       <BodySettings initial={await getMaintenance(user, dateIn(await requestZone()))} />

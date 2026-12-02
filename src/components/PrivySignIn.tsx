@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { PrivyProvider, useLoginWithOAuth, usePrivy } from "@privy-io/react-auth";
+import { PrivyProvider, useCreateWallet, useLoginWithOAuth, usePrivy } from "@privy-io/react-auth";
+import { SignOutButton } from "./SignOutButton";
 import { DOOR_BUTTON, SignInSteps, backFromGoogle, type Step } from "./SignInSteps";
 
 /**
@@ -18,6 +19,7 @@ import { DOOR_BUTTON, SignInSteps, backFromGoogle, type Step } from "./SignInSte
 function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | null }) {
   const router = useRouter();
   const { ready, authenticated, getAccessToken, logout } = usePrivy();
+  const { createWallet } = useCreateWallet();
   // Null when nothing is under way. Back from Google, the page opens already on the second step.
   const [step, setStep] = useState<Step | null>(() => (backFromGoogle() ? "privy" : null));
   const [problem, setProblem] = useState("");
@@ -41,12 +43,16 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
         if (res.status === 403) await logout().catch(() => {});
         throw new Error(json.error ?? "That didn't work.");
       }
-      // Only the very first sign-in waits here: Privy makes the wallet a moment after it. You are
-      // already signed in by now, so after a few looks it goes on without one and finds it next time.
-      if (!json.wallet && tries < 5) {
+      // Only the very first sign-in stops here: Privy doesn't make a wallet by itself when the
+      // sign-in runs behind our own button, so it is asked to, once, and the server looks again.
+      // You are already signed in by now, so if that fails it goes on without one and tries next time.
+      if (!json.wallet && tries === 0) {
         setStep("wallet");
-        await new Promise((r) => setTimeout(r, 1000));
-        return exchange(tries + 1);
+        const made = await createWallet().then(
+          () => true,
+          (err) => (console.error("wallet not made", err), false),
+        );
+        if (made) return exchange(1);
       }
       setMine(json.wallet ?? null);
       if (mode === "enter") {
@@ -78,6 +84,21 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
     return () => clearTimeout(t);
   }, [step]);
 
+  // In Settings, someone signed in before wallets were being made gets theirs without asking, once.
+  const tried = useRef(false);
+  const exchangeRef = useRef(exchange);
+  useEffect(() => {
+    exchangeRef.current = exchange;
+  });
+  useEffect(() => {
+    if (mode !== "wallet" || mine || !ready || !authenticated || tried.current) return;
+    const t = setTimeout(() => {
+      tried.current = true;
+      void exchangeRef.current();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [mode, mine, ready, authenticated]);
+
   function go() {
     if (waiting || !ready) return;
     if (authenticated) return void exchange();
@@ -106,14 +127,17 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
       <h2 className="text-[0.8rem] text-ink-faint">Sign-in</h2>
       <p className="pt-1.5 text-ink-dim">
         You sign in with Google.{" "}
-        {mine ? `Your wallet is ${mine.slice(0, 6)}…${mine.slice(-4)}.` : "Your wallet isn't made yet; it is the next time you sign in with Google."}
+        {mine ? `Your wallet is ${mine.slice(0, 6)}…${mine.slice(-4)}.` : "Your wallet isn't made yet."}
       </p>
       {!mine && authenticated ? (
         <button onClick={go} disabled={!ready || waiting} className="mt-2.5 h-11 rounded-[10px] border border-hairline-strong px-4 text-[0.95rem] text-ink disabled:opacity-50">
-          {waiting ? "…" : "Check for my wallet"}
+          {waiting ? "…" : "Make my wallet"}
         </button>
       ) : null}
       {problem ? <p className="pt-2 text-[0.85rem] text-ink-dim">{problem}</p> : null}
+      <div className="pt-3">
+        <SignOutButton first={logout} />
+      </div>
     </section>
   );
 }

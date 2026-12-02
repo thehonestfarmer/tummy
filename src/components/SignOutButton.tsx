@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-export function SignOutButton() {
+/** `first` runs before the session is dropped: ending the Google sign-in this phone holds, so the next one starts from Google. */
+export function SignOutButton({ first }: { first?: () => Promise<unknown> }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
@@ -13,6 +14,7 @@ export function SignOutButton() {
         if (busy) return;
         setBusy(true);
         try {
+          await first?.().catch(() => {});
           await fetch("/api/auth/logout", { method: "POST" });
           router.replace("/");
           router.refresh();
