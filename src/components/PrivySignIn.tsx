@@ -16,7 +16,10 @@ import { DOOR_BUTTON, SignInSteps, backFromGoogle, type Step } from "./SignInSte
  *
  * Loaded only where it is shown (see PrivyDoor): Privy's SDK is large.
  */
-function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | null }) {
+/** "enter" is the front door, "wallet" is Settings, and "background" shows nothing: it only makes a missing wallet (see WalletMaker). */
+type Mode = "enter" | "wallet" | "background";
+
+function Inner({ mode, wallet }: { mode: Mode; wallet: string | null }) {
   const router = useRouter();
   const { ready, authenticated, getAccessToken, logout } = usePrivy();
   const { createWallet } = useCreateWallet();
@@ -43,11 +46,10 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
         if (res.status === 403) await logout().catch(() => {});
         throw new Error(json.error ?? "That didn't work.");
       }
-      // Only the very first sign-in stops here: Privy doesn't make a wallet by itself when the
-      // sign-in runs behind our own button, so it is asked to, once, and the server looks again.
-      // You are already signed in by now, so if that fails it goes on without one and tries next time.
-      if (!json.wallet && tries === 0) {
-        setStep("wallet");
+      // Privy doesn't make a wallet by itself when the sign-in runs behind our own button, so it is
+      // asked to, once, and the server looks again. Never on the way in: that takes several seconds
+      // on a phone, so the front door goes straight on and the app makes it behind the first screen.
+      if (!json.wallet && tries === 0 && mode !== "enter") {
         const made = await createWallet().then(
           () => true,
           (err) => (console.error("wallet not made", err), false),
@@ -62,6 +64,8 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
         return;
       }
       setStep(null);
+      // The layout stops asking for a wallet once there is one.
+      if (mode === "background" && json.wallet) router.refresh();
     } catch (err) {
       failed(err instanceof Error ? err.message : "That didn't work.");
     }
@@ -84,14 +88,14 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
     return () => clearTimeout(t);
   }, [step]);
 
-  // In Settings, someone signed in before wallets were being made gets theirs without asking, once.
+  // Someone without a wallet gets theirs without asking, once: behind any screen, or in Settings.
   const tried = useRef(false);
   const exchangeRef = useRef(exchange);
   useEffect(() => {
     exchangeRef.current = exchange;
   });
   useEffect(() => {
-    if (mode !== "wallet" || mine || !ready || !authenticated || tried.current) return;
+    if (mode === "enter" || mine || !ready || !authenticated || tried.current) return;
     const t = setTimeout(() => {
       tried.current = true;
       void exchangeRef.current();
@@ -106,6 +110,8 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
     setStep("google");
     void initOAuth({ provider: "google" }).catch(() => failed("Google sign-in didn't start. Try again."));
   }
+
+  if (mode === "background") return null;
 
   if (mode === "enter") {
     return (
@@ -142,7 +148,7 @@ function Inner({ mode, wallet }: { mode: "enter" | "wallet"; wallet: string | nu
   );
 }
 
-export default function PrivySignIn({ appId, mode, wallet = null }: { appId: string; mode: "enter" | "wallet"; wallet?: string | null }) {
+export default function PrivySignIn({ appId, mode, wallet = null }: { appId: string; mode: Mode; wallet?: string | null }) {
   return (
     <PrivyProvider
       appId={appId}

@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
-import { bothUsers, getUser } from "@/lib/auth";
+import { bothUsers, getUser, walletOf } from "@/lib/auth";
+import { privyAppId } from "@/lib/privy";
+import { WalletMaker } from "@/components/PrivyDoor";
 import { sessionToolsEnabled } from "@/lib/devtools";
 import { PAIR_ORDER } from "@/lib/config";
 import { getHealthDay } from "@/lib/health/entries";
@@ -28,6 +30,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const tz = await requestZone();
   const day = await getHealthDay(user, dateIn(tz));
 
+  // Privy's code loads inside the app only for someone who has no wallet yet, once.
+  const appId = privyAppId();
+  const wallet = appId ? await walletOf(user) : null;
+
   let devBar = null;
   if (sessionToolsEnabled()) {
     const users = await bothUsers();
@@ -51,6 +57,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <div className="mx-auto min-h-dvh max-w-2xl" style={{ paddingTop: "var(--safe-top)" }}>
       <style>{`:root{--bottom-chrome:${chromeEstimate}}`}</style>
       <ServiceWorker />
+      {appId && !wallet ? <WalletMaker appId={appId} /> : null}
       <InstallHint />
       <HealthDayProvider initial={day}>
         <AppHeader />
