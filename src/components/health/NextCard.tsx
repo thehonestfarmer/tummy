@@ -21,8 +21,8 @@ const useHour = () => useSyncExternalStore(never, () => new Date().getHours(), (
  * The one thing Home puts forward (§8), chosen from what the day still
  * lacks: the workout you are in the middle of, the morning's weigh-in, your
  * partner's workout to join, the next routine, this week's waist. One at a
- * time, so there is nothing to choose between; everything else is still
- * behind Body and Workouts. A past day has no next thing.
+ * time, except that a workout still to do, or one done, is never hidden by
+ * a weigh-in: it sits under it. A past day has no next thing.
  */
 export function NextCard() {
   const { day, date } = useHealthDay();
@@ -67,37 +67,42 @@ export function NextCard() {
       </Link>,
     );
   }
-  if (unweighed && hour < MORNING_ENDS) return <WeighCard />;
-  if (workout?.joinable) {
+  // The workout still to do today: your partner's to join, or the next routine to start.
+  const todo = workout?.joinable ? (
+    <>
+      {card(
+        "Next",
+        `${workout.joinable.by} is training`,
+        workout.joinable.planName,
+        <button onClick={() => setStarting(true)} className={go}>
+          Join
+        </button>,
+      )}
+      {chooser}
+    </>
+  ) : workout && !workout.trained ? (
+    <>
+      {card(
+        "Next",
+        next?.name ?? "Workout",
+        next ? `${next.exercises} exercises · ${next.dated ? "planned for today" : "next in the rotation"}` : "No routine yet",
+        <button onClick={() => setStarting(true)} className={go}>
+          Start
+        </button>,
+      )}
+      {chooser}
+    </>
+  ) : null;
+  // In the morning the weigh-in comes first, but never in place of the workout: some days start in the gym.
+  if (unweighed && hour < MORNING_ENDS && todo) {
     return (
-      <>
-        {card(
-          "Next",
-          `${workout.joinable.by} is training`,
-          workout.joinable.planName,
-          <button onClick={() => setStarting(true)} className={go}>
-            Join
-          </button>,
-        )}
-        {chooser}
-      </>
+      <div className="flex flex-col gap-2.5">
+        <WeighCard />
+        {todo}
+      </div>
     );
   }
-  if (workout && !workout.trained) {
-    return (
-      <>
-        {card(
-          "Next",
-          next?.name ?? "Workout",
-          next ? `${next.exercises} exercises · ${next.dated ? "planned for today" : "next in the rotation"}` : "No routine yet",
-          <button onClick={() => setStarting(true)} className={go}>
-            Start
-          </button>,
-        )}
-        {chooser}
-      </>
-    );
-  }
+  if (todo) return todo;
   // Once you've trained, the way back to that workout stays on Home, under whatever else is still due.
   const trained = workout?.trained ? (
     <Link href="/workouts" className="flex min-h-[3.25rem] items-center gap-3 rounded-[14px] border border-hairline px-3.5 py-2">
