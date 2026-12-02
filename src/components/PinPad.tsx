@@ -7,7 +7,7 @@ import { TummyMark } from "./TummyMark";
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"];
 
 /** No "who are you?" step. The PIN is the identity. */
-export function PinPad() {
+export function PinPad({ above }: { above?: React.ReactNode }) {
   const router = useRouter();
   const [pin, setPin] = useState("");
   // "" when all is well; otherwise the line to show under the pad. A failed
@@ -41,7 +41,7 @@ export function PinPad() {
         router.refresh();
         return;
       }
-      setProblem("Not quite.");
+      setProblem(res.status === 403 ? "Your PIN is retired. Use Sign in above." : "Not quite.");
     } catch {
       setProblem("No signal. Try again when you're back.");
     }
@@ -63,9 +63,10 @@ export function PinPad() {
     <div className="flex min-h-dvh flex-col items-center justify-center px-8">
       {/* Tummy's mark rather than the pair: this is the first thing that says
           which of the two apps you've opened. No wordmark needed under it. */}
-      <div role="img" aria-label="Tummy" className="pb-12">
+      <div role="img" aria-label="Tummy" className={above ? "pb-8" : "pb-12"}>
         <TummyMark className="h-16 w-[4.5rem]" />
       </div>
+      {above}
 
       <div className={`flex gap-3.5 pb-14 ${busy ? "verifying" : ""}`}>
         {[0, 1, 2, 3].map((i) => (

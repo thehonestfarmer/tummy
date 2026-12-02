@@ -10,6 +10,8 @@ export async function POST(req: Request) {
   }
   const user = await userByPin(pin);
   if (!user) return NextResponse.json({ error: "invalid" }, { status: 401 });
+  // Once linked to Privy, that is the way in: the PIN stops working for that person.
+  if (user.linked) return NextResponse.json({ error: "linked" }, { status: 403 });
   await setSessionCookie(user.id);
   return NextResponse.json({ slug: user.slug, displayName: user.displayName });
 }

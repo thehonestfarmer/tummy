@@ -1,6 +1,8 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getUser } from "@/lib/auth";
+import { getUser, signInOf } from "@/lib/auth";
+import { privyAppId } from "@/lib/privy";
+import { PrivyDoor } from "@/components/PrivyDoor";
 import { sessionToolsEnabled } from "@/lib/devtools";
 import { tokenFor } from "@/lib/health/tokens";
 import { getMaintenance } from "@/lib/health/maintenance";
@@ -24,6 +26,8 @@ export default async function SettingsPage() {
   const h = await headers();
   const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
   const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
+  const appId = privyAppId();
+  const signIn = await signInOf(user);
   return (
     <div className="px-5 pt-3 pb-8 text-[0.95rem] leading-relaxed">
       <h1 className="text-[1.15rem] leading-none">Settings</h1>
@@ -34,6 +38,7 @@ export default async function SettingsPage() {
         </p>
         <SignOutButton />
       </section>
+      {appId ? <PrivyDoor appId={appId} mode="link" linked={signIn.linked} wallet={signIn.wallet} /> : null}
       <BodySettings initial={await getMaintenance(user, dateIn(await requestZone()))} />
       <ConnectSettings origin={`${proto}://${host}`} initialToken={await tokenFor(user)} name={user.displayName} />
       {sessionToolsEnabled() ? <DevBarToggle /> : null}

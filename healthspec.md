@@ -107,6 +107,7 @@ Previews per branch go away. Local `dev` plus a tunnel (needed for the mic anywa
 ### Identity
 
 - The same two users and **the same PINs** as the photo app, seeded into this app's database with `seed.mjs` from `BUNNY_PIN` and `BEAR_PIN`. The PIN auth, session cookie, and `withUser` pattern come from the photo app (`ARCHITECTURE.md` §5).
+- **Sign-in through Privy** (2026-12-02). The front door shows Privy's sign-in (email, Google, whatever the Privy app's dashboard allows) above the PIN pad. The browser hands Privy's access token to `/api/auth/privy`, which checks it (`@privy-io/node`; `src/lib/privy.ts`) and sets the same session cookie the PIN did, so nothing else in the app knows the difference. An account is linked once, from Settings while signed in with the PIN: *Link a sign-in* binds that Privy user to you (`users.privy_id`). From then on your PIN is refused and Privy is your way in. A Privy sign-in linked to nobody is refused, so nobody new can enter. Privy makes each person an embedded Ethereum wallet without asking; its address is kept in `users.wallet`, read from Privy by the server, and is who attestations will be about. Needs `PRIVY_APP_ID` and `PRIVY_APP_SECRET`; without them the app is PIN-only. The MCP links are separate credentials and unchanged.
 - The same Bunny and Bear marks and identity colors.
 - An app installed on the home screen keeps its cookies apart from Safari, so each of us signs in once inside the installed app. The cookie lasts a year.
 
