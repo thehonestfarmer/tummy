@@ -19,14 +19,6 @@ function hmac(value: string): string {
   return createHmac("sha256", secret()).update(value).digest("hex");
 }
 
-/**
- * Deterministic, so `users.pin_hash` can carry a real uniqueness constraint —
- * a salted digest would let two identical PINs coexist and lock one user out.
- */
-export function pinHash(pin: string): string {
-  return hmac(pin);
-}
-
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a);
   const bb = Buffer.from(b);
@@ -72,35 +64,37 @@ export async function getUser(): Promise<User | null> {
   return { id: rows[0].id, slug: rows[0].slug, displayName: rows[0].display_name };
 }
 
-/** The PIN's owner, and whether their account has since been linked to Privy, which retires the PIN for them. */
-export async function userByPin(pin: string): Promise<(User & { linked: boolean }) | null> {
-  const rows = await sql<
-    { id: number; slug: Slug; display_name: string; linked: boolean }[]
-  >`select id, slug, display_name, privy_id is not null as linked from users where pin_hash = ${pinHash(pin)}`;
+/** Whose Google address this is, from `BEAR_EMAIL` and `BUNNY_EMAIL`: the only two people who can sign in. */
+function slugOfEmail(email: string | null): Slug | null {
+  if (!email) return null;
+  for (const slug of ["bear", "bunny"] as const) {
+    if (process.env[`${slug.toUpperCase()}_EMAIL`]?.trim().toLowerCase() === email.toLowerCase()) return slug;
+  }
+  return null;
+}
+
+/**
+ * Who a Privy sign-in is: the person it is already bound to, or, the first
+ * time, the person whose Google address it carries, who is bound to it from
+ * then on. Anyone else is nobody. A wallet read on the way in is kept.
+ */
+export async function userByPrivy(id: { privyId: string; wallet: string | null; email: string | null }): Promise<(User & { wallet: string | null }) | null> {
+  type Row = { id: number; slug: Slug; display_name: string; wallet: string | null };
+  let rows = await sql<Row[]>`
+    update users set wallet = coalesce(${id.wallet}, wallet) where privy_id = ${id.privyId} returning id, slug, display_name, wallet`;
+  const slug = rows.length ? null : slugOfEmail(id.email);
+  if (slug) {
+    rows = await sql<Row[]>`
+      update users set privy_id = ${id.privyId}, wallet = coalesce(${id.wallet}, wallet) where slug = ${slug} returning id, slug, display_name, wallet`;
+  }
   if (!rows.length) return null;
-  return { id: rows[0].id, slug: rows[0].slug, displayName: rows[0].display_name, linked: rows[0].linked };
+  return { id: rows[0].id, slug: rows[0].slug, displayName: rows[0].display_name, wallet: rows[0].wallet };
 }
 
-/** Whose account a Privy sign-in is linked to, if anyone's. A wallet read on the way in is kept. */
-export async function userByPrivy(privyId: string, wallet: string | null): Promise<User | null> {
-  const rows = await sql<
-    { id: number; slug: Slug; display_name: string }[]
-  >`update users set wallet = coalesce(${wallet}, wallet) where privy_id = ${privyId} returning id, slug, display_name`;
-  if (!rows.length) return null;
-  return { id: rows[0].id, slug: rows[0].slug, displayName: rows[0].display_name };
-}
-
-/** Binds a Privy sign-in to `me`. One sign-in is one person: the other's is refused. */
-export async function linkPrivy(me: User, privyId: string, wallet: string | null): Promise<void> {
-  const [taken] = await sql<{ display_name: string }[]>`select display_name from users where privy_id = ${privyId} and id <> ${me.id}`;
-  if (taken) throw new Error(`That sign-in is already ${taken.display_name}'s. Use a different Google account for yours.`);
-  await sql`update users set privy_id = ${privyId}, wallet = coalesce(${wallet}, wallet) where id = ${me.id}`;
-}
-
-/** How `me` signs in: linked to Privy or not, and their wallet once Privy has made it. */
-export async function signInOf(me: User): Promise<{ linked: boolean; wallet: string | null }> {
-  const [row] = await sql<{ linked: boolean; wallet: string | null }[]>`select privy_id is not null as linked, wallet from users where id = ${me.id}`;
-  return row ?? { linked: false, wallet: null };
+/** The wallet Privy made for `me`, once it has. */
+export async function walletOf(me: User): Promise<string | null> {
+  const [row] = await sql<{ wallet: string | null }[]>`select wallet from users where id = ${me.id}`;
+  return row?.wallet ?? null;
 }
 
 export async function bothUsers(): Promise<Record<Slug, User>> {

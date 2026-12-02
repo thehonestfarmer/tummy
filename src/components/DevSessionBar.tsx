@@ -79,3 +79,23 @@ export function DevBarToggle() {
     </button>
   );
 }
+
+/** On the front door in development only: Google sign-in can't reach a laptop or a phone on the LAN. */
+export function DevEnter() {
+  const router = useRouter();
+  async function enter(slug: string) {
+    await fetch("/api/dev/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "enter", slug }) });
+    router.replace("/");
+    router.refresh();
+  }
+  return (
+    <p className="pt-10 text-[0.85rem]" style={{ color: CHROME.ink }}>
+      dev ·{" "}
+      {["bear", "bunny"].map((slug) => (
+        <button key={slug} onClick={() => void enter(slug)} className="h-11 px-2 underline underline-offset-4">
+          enter as {slug}
+        </button>
+      ))}
+    </p>
+  );
+}
