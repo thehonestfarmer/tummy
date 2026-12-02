@@ -93,7 +93,7 @@ export async function userByPrivy(privyId: string, wallet: string | null): Promi
 /** Binds a Privy sign-in to `me`. One sign-in is one person: the other's is refused. */
 export async function linkPrivy(me: User, privyId: string, wallet: string | null): Promise<void> {
   const [taken] = await sql<{ display_name: string }[]>`select display_name from users where privy_id = ${privyId} and id <> ${me.id}`;
-  if (taken) throw new Error(`That sign-in is already ${taken.display_name}'s. Use a different email or account for yours.`);
+  if (taken) throw new Error(`That sign-in is already ${taken.display_name}'s. Use a different Google account for yours.`);
   await sql`update users set privy_id = ${privyId}, wallet = coalesce(${wallet}, wallet) where id = ${me.id}`;
 }
 

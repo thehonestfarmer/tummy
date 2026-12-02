@@ -23,7 +23,7 @@ export async function POST(req: Request) {
     const user = await userByPrivy(privyId, wallet);
     if (!user) {
       return NextResponse.json(
-        { error: "That sign-in isn't linked to Bunny or Bear yet. Enter with your PIN, then link it in Settings." },
+        { error: "That Google account isn't linked to Bunny or Bear yet. Enter with your PIN, then link it in Settings." },
         { status: 403 },
       );
     }

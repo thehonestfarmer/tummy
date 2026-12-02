@@ -41,7 +41,7 @@ export function PinPad({ above }: { above?: React.ReactNode }) {
         router.refresh();
         return;
       }
-      setProblem(res.status === 403 ? "Your PIN is retired. Use Sign in above." : "Not quite.");
+      setProblem(res.status === 403 ? "Your PIN is retired. Use Google above." : "Not quite.");
     } catch {
       setProblem("No signal. Try again when you're back.");
     }
