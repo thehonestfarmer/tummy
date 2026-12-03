@@ -117,6 +117,7 @@ export async function pickReference(
         },
       ],
       schema: PickSchema,
+      feature: "reference_match",
       task: "match that food to the food table",
     });
     const i = output.choice;

@@ -147,6 +147,7 @@ export async function readRunShot(jpeg: Buffer, today: string): Promise<RunShot>
       { type: "text", text: `Today is ${today}. Read this activity.` },
     ],
     schema: ShotSchema,
+    feature: "run_screenshot",
     task: "read that screenshot",
   });
   return output;

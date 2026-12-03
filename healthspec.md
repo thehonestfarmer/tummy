@@ -701,6 +701,18 @@ The catalogue has no tab; it is searched from Add food and edited from a fridge 
 - Store raw inputs (transcript text, the reading as printed) on the resulting rows. Photos are not stored beyond review (§5.3).
 - **In Claude and ChatGPT, the chat's own model reads the photo** and submits the label as printed (`mcpspec.md` §4.1). The server never sees those photos. Both paths produce the same structure.
 
+
+### 9.1 The meter and credits (2026-12-03)
+
+Every call above is counted, priced and charged to a person. This is the part of "usage paid for in a token" that needs no token: the ledger. What funds it comes later.
+
+- **One row per call** in `model_calls`: who, what it was for, the model that answered, its tokens (or seconds of audio), what it cost at the prices in `prices.ts`, and what the person was charged. Tokens are kept so a call can be priced again. Reconcile a month's `cost_microusd` against the three providers' invoices before trusting the prices.
+- **Who pays is whoever asked:** the signed-in person, the owner of the MCP connector, or, for a draft read after its request has answered, whoever made the draft. `chargedTo` carries that to the model clients, so nothing between a route and a model passes it along.
+- **A credit is a tenth of a cent** of charge. The charge is the cost times `CREDIT_MARKUP` (1 unless set).
+- **A daily allowance** (`users.daily_credits`) comes back in full at midnight in Tokyo. **Granted credits** (`credit_grants`: a first week, later what a logged workout earns) are a bank, spent only once the day's allowance is gone.
+- **At zero the models are refused until midnight**, with a sentence saying so. Nothing is swapped for a cheaper model: a misread label becomes a saved number. Everything that needs no model carries on: picking from the library, amounts, weigh-ins, workouts, and anything logged from Claude or ChatGPT with numbers in hand. The last call may overrun by its own cost.
+- **No allowance set means nothing is held back:** calls are counted and never refused. That is how it starts for both of us.
+- Settings shows today against the allowance and the last 30 days by what the calls were for.
 ---
 
 ## 10. MCP server

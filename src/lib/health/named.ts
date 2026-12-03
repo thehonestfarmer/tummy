@@ -49,6 +49,7 @@ export async function interpretName(text: string): Promise<{ reading: Reading; s
     system: SYSTEM,
     content: [{ type: "text", text: `Food: ${text}` }],
     schema: NamedSchema,
+    feature: "name_read",
     task: "work out which food that is",
   });
   return {

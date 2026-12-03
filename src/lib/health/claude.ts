@@ -2,6 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { z } from "zod";
+import { mayCall, recordCall } from "./usage";
 
 /**
  * One structured-output call to Claude, shared by label reading, reference
@@ -32,10 +33,13 @@ export async function claudeJson<S extends z.ZodType>(opts: {
   system: string;
   content: Anthropic.Beta.BetaContentBlockParam[];
   schema: S;
+  /** What the call is for, in the meter's words: "label_read". */
+  feature: string;
   effort?: Effort;
   /** What failed, in the words the error should use: "read that label". */
   task: string;
 }): Promise<{ output: z.infer<S>; servedBy: string; latencyMs: number }> {
+  await mayCall();
   const started = Date.now();
   try {
     const res = await client().beta.messages.parse({
@@ -55,6 +59,14 @@ export async function claudeJson<S extends z.ZodType>(opts: {
       },
     });
 
+    // Counted before anything is made of the answer: a refusal or a cut-off answer is billed all the same.
+    await recordCall(opts.feature, "anthropic", {
+      model: res.model,
+      input: res.usage.input_tokens,
+      cacheRead: res.usage.cache_read_input_tokens ?? 0,
+      cacheWrite: res.usage.cache_creation_input_tokens ?? 0,
+      output: res.usage.output_tokens,
+    });
     if (res.stop_reason === "refusal") throw new Error(`The model declined to ${opts.task}.`);
     if (res.stop_reason === "max_tokens") throw new Error(`Ran out of room trying to ${opts.task}. Try again.`);
     if (!res.parsed_output) throw new Error(`Couldn't ${opts.task}.`);

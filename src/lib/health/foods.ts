@@ -15,6 +15,7 @@ import {
 import { readFoodPhotos, ReviewedReadingSchema, visionModels } from "./vision";
 import { interpretName } from "./named";
 import { textModel } from "./claude";
+import { chargedTo } from "./usage";
 import { flushPendingLogs } from "./entries";
 import { matchesRow, pickReference, referenceRows, searchReference, type ReferenceRow } from "./reference";
 
@@ -172,6 +173,12 @@ export const describe = (r: Reading) =>
  * model, and the other's errors would go unseen wherever they agreed.
  */
 export async function readDraft(foodId: number): Promise<void> {
+  // This runs after the request that made the draft has answered, or at boot, so who pays is looked up.
+  const [owner] = await sql<{ created_by: number | null }[]>`select created_by from foods where id = ${foodId}`.catch(() => []);
+  return owner?.created_by ? chargedTo(owner.created_by, () => readOwnedDraft(foodId)) : readOwnedDraft(foodId);
+}
+
+async function readOwnedDraft(foodId: number): Promise<void> {
   try {
     const rows = await sql<FoodRow[]>`
       select * from foods where id = ${foodId} and status = 'draft'`;

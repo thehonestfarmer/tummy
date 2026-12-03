@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { mayCall, recordCall } from "./usage";
 
 /**
  * One structured call to Gemini, for label reading while it is compared with
@@ -20,6 +21,7 @@ type Part = { text: string } | { inline_data: { mime_type: string; data: string 
 type Response = {
   candidates?: { content?: { parts?: { functionCall?: { name: string; args?: unknown }; text?: string }[] }; finishReason?: string }[];
   modelVersion?: string;
+  usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
   promptFeedback?: { blockReason?: string };
 };
 
@@ -28,11 +30,14 @@ export async function geminiJson<S extends z.ZodType>(opts: {
   system: string;
   parts: Part[];
   schema: S;
+  /** What the call is for, in the meter's words: "label_read". */
+  feature: string;
   /** What failed, in the words the error should use: "read that label". */
   task: string;
 }): Promise<{ output: z.infer<S>; servedBy: string; latencyMs: number }> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set, so Gemini can't read labels.");
+  await mayCall();
   const started = Date.now();
 
   const res = await fetch(`${API}/models/${opts.model}:generateContent?key=${key}`, {
@@ -67,6 +72,17 @@ export async function geminiJson<S extends z.ZodType>(opts: {
   }
 
   const json = (await res.json()) as Response;
+  const used = json.usageMetadata;
+  if (used) {
+    const cached = used.cachedContentTokenCount ?? 0;
+    await recordCall(opts.feature, "google", {
+      model: json.modelVersion ?? opts.model,
+      input: (used.promptTokenCount ?? 0) - cached,
+      cacheRead: cached,
+      // Thinking is billed as output.
+      output: (used.candidatesTokenCount ?? 0) + (used.thoughtsTokenCount ?? 0),
+    });
+  }
   if (json.promptFeedback?.blockReason) throw new Error(`Gemini declined to ${opts.task}.`);
   const call = json.candidates?.[0]?.content?.parts?.find((p) => p.functionCall)?.functionCall;
   if (!call) throw new Error(`Couldn't ${opts.task}.`);

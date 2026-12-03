@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { mayCall, recordCall } from "./usage";
 
 /**
  * Groq, for the two steps someone is waiting on with the phone in their
@@ -41,12 +42,14 @@ function key(): string {
  * "shoyu senbei" comes back spelled the way the library spells it.
  */
 export async function transcribe(audio: Blob, filename: string, vocabulary: string[]): Promise<string> {
+  await mayCall();
   const form = new FormData();
   form.append("file", audio, filename);
   form.append("model", WHISPER_MODEL);
   form.append("language", "en");
   form.append("temperature", "0");
-  form.append("response_format", "json");
+  // The verbose answer says how long the clip was, which is what it is billed by.
+  form.append("response_format", "verbose_json");
   // Whisper reads at most 224 tokens of prompt; the most-used names come first.
   const prompt = `Food log. ${vocabulary.join(", ")}`.slice(0, 600);
   form.append("prompt", prompt);
@@ -63,7 +66,8 @@ export async function transcribe(audio: Blob, filename: string, vocabulary: stri
     console.error(`[tummy] groq transcription ${res.status}: ${detail.slice(0, 200)}`);
     throw new Error("Couldn't make out the recording. Try again, or type it.");
   }
-  const body = (await res.json()) as { text?: string };
+  const body = (await res.json()) as { text?: string; duration?: number };
+  await recordCall("voice", "groq", { model: WHISPER_MODEL, audioSeconds: body.duration ?? 0 });
   return (body.text ?? "").trim();
 }
 
@@ -79,6 +83,7 @@ export async function groqJson<S extends z.ZodType>(opts: {
   name: string;
   model?: string;
 }): Promise<z.infer<S>> {
+  await mayCall();
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { authorization: `Bearer ${key()}`, "content-type": "application/json" },
@@ -105,7 +110,19 @@ export async function groqJson<S extends z.ZodType>(opts: {
     console.error(`[tummy] groq ${opts.name} ${res.status}: ${detail.slice(0, 300)}`);
     throw new Error("Couldn't understand that. Try again, or type it.");
   }
-  const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  const body = (await res.json()) as {
+    model?: string;
+    choices?: { message?: { content?: string } }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+  if (body.usage) {
+    // The schema's name is what the call is for: "food_log", "food_choice".
+    await recordCall(opts.name, "groq", {
+      model: opts.model ?? parseModel(),
+      input: body.usage.prompt_tokens ?? 0,
+      output: body.usage.completion_tokens ?? 0,
+    });
+  }
   const text = body.choices?.[0]?.message?.content ?? "";
   let json: unknown;
   try {

@@ -148,6 +148,7 @@ export async function readFoodPhotos(model: string, imageUrls: string[]): Promis
         { text: "Read this product." },
       ],
       schema: ReadingSchema,
+      feature: "label_read",
       task: TASK,
     });
     return { reading: output, servedBy, latencyMs };
@@ -160,6 +161,7 @@ export async function readFoodPhotos(model: string, imageUrls: string[]): Promis
       { type: "text", text: "Read this product." },
     ],
     schema: ReadingSchema,
+    feature: "label_read",
     task: TASK,
   });
   return { reading: output, servedBy, latencyMs };
@@ -205,6 +207,7 @@ export async function readShoppingPhoto(imageUrl: string, have: string[]): Promi
       { type: "text", text: `Foods they already have:\n${have.join("\n")}\n\nRead this photo.` },
     ],
     schema: ShoppingSchema,
+    feature: "shopping_photo",
     effort: "low",
     task: "read that photo. Try again, or type what you bought",
   });

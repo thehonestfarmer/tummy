@@ -113,6 +113,20 @@ tail backups/backup.log                  # how the nightly runs went
 Cron, as `deploy`: the backup daily at 03:30 JST, the restore check on
 Sundays, and a daily prune of review photos older than 30 days.
 
+## Credits
+
+Model calls are counted for everyone (healthspec.md §9.1). Nobody is held to
+an allowance until one is set, on the box, from `/srv/tummy`:
+
+```sh
+# 50 credits (5 cents) a day for Bear; `null` takes the limit away again
+docker compose exec -T db psql -U tummy -d tummy -c "update users set daily_credits = 50 where slug = 'bear'"
+# 200 credits given outright, spent once a day's allowance is gone
+docker compose exec -T db psql -U tummy -d tummy -c "insert into credit_grants (user_id, credits, reason) select id, 200, 'first week' from users where slug = 'bear'"
+# what the last 30 days cost, to set against the providers' invoices
+docker compose exec -T db psql -U tummy -d tummy -c "select provider, model, count(*), sum(cost_microusd) / 1e6 as usd from model_calls where created_at > now() - interval '30 days' group by 1, 2 order by 4 desc"
+```
+
 ## Restoring
 
 From the newest backup in R2, onto a fresh box after steps 2–3:

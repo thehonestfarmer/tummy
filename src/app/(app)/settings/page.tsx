@@ -7,9 +7,11 @@ import { sessionToolsEnabled } from "@/lib/devtools";
 import { tokenFor } from "@/lib/health/tokens";
 import { getMaintenance } from "@/lib/health/maintenance";
 import { requestZone } from "@/lib/health/requestZone";
+import { usageFor } from "@/lib/health/usage";
 import { dateIn } from "@/lib/health/zone";
 import { ConnectSettings } from "@/components/health/ConnectSettings";
 import { BodySettings } from "@/components/health/Maintenance";
+import { UsageSettings } from "@/components/health/UsageSettings";
 import { DevBarToggle } from "@/components/DevSessionBar";
 import { SignOutButton } from "@/components/SignOutButton";
 
@@ -40,6 +42,7 @@ export default async function SettingsPage() {
       {appId ? <PrivyDoor appId={appId} mode="wallet" wallet={await walletOf(user)} /> : null}
       <BodySettings initial={await getMaintenance(user, dateIn(await requestZone()))} />
       <ConnectSettings origin={`${proto}://${host}`} initialToken={await tokenFor(user)} name={user.displayName} />
+      <UsageSettings usage={await usageFor(user.id)} />
       {sessionToolsEnabled() ? <DevBarToggle /> : null}
     </div>
   );

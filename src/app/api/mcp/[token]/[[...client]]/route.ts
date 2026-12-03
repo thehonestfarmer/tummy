@@ -1,5 +1,6 @@
 import { mcpHandlerFor } from "@/lib/health/mcp";
 import { userByToken } from "@/lib/health/tokens";
+import { chargedTo } from "@/lib/health/usage";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,8 @@ async function handle(req: Request, ctx: Ctx) {
   const which = client.length === 0 ? "claude" : client.length === 1 && client[0] === "chatgpt" ? "chatgpt" : null;
   const user = which && (await userByToken(token));
   if (!user || !which) return new Response("Not Found", { status: 404 });
-  return mcpHandlerFor(user, which)(req);
+  // A tool that reads a label or a name is charged to whoever's connector this is.
+  return chargedTo(user.id, () => mcpHandlerFor(user, which)(req));
 }
 
 export { handle as GET, handle as POST, handle as DELETE };
